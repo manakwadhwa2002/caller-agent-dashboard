@@ -8,7 +8,7 @@ from datetime import timedelta
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from .db import LoginFailure, LoginSession, User, now
+from .db import LoginFailure, LoginSession, PasswordLink, User, now
 
 SESSION_HOURS = 12
 MIN_PASSWORD = 10
@@ -36,7 +36,7 @@ def temporary_password() -> str:
     return secrets.token_urlsafe(9)
 
 
-def _digest(token: str) -> str:
+def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -44,14 +44,14 @@ def start_session(db: Session, user: User) -> str:
     db.execute(delete(LoginSession).where(LoginSession.expires_at < now()))
     token = secrets.token_urlsafe(32)
     expires = now() + timedelta(hours=SESSION_HOURS)
-    db.add(LoginSession(token_hash=_digest(token), user_id=user.id, expires_at=expires))
+    db.add(LoginSession(token_hash=digest(token), user_id=user.id, expires_at=expires))
     return token
 
 
 def session_user(db: Session, token: str | None) -> User | None:
     if not token:
         return None
-    session = db.get(LoginSession, _digest(token))
+    session = db.get(LoginSession, digest(token))
     if not session or session.expires_at < now():
         return None
     user = db.get(User, session.user_id)
@@ -62,7 +62,7 @@ def session_user(db: Session, token: str | None) -> User | None:
 
 def end_session(db: Session, token: str | None):
     if token:
-        db.execute(delete(LoginSession).where(LoginSession.token_hash == _digest(token)))
+        db.execute(delete(LoginSession).where(LoginSession.token_hash == digest(token)))
 
 
 def end_all_sessions(db: Session, user: User):
@@ -73,10 +73,10 @@ MAX_FAILURES = 15
 FAILURE_WINDOW = timedelta(minutes=15)
 
 
-def too_many_failures(db: Session, key: str) -> bool:
+def too_many_failures(db: Session, key: str, limit: int = MAX_FAILURES) -> bool:
     db.execute(delete(LoginFailure).where(LoginFailure.at < now() - FAILURE_WINDOW))
     count = select(func.count()).select_from(LoginFailure).where(LoginFailure.key == key)
-    return db.scalar(count) >= MAX_FAILURES
+    return db.scalar(count) >= limit
 
 
 def note_failure(db: Session, key: str):
@@ -85,3 +85,24 @@ def note_failure(db: Session, key: str):
 
 def clear_failures(db: Session, key: str):
     db.execute(delete(LoginFailure).where(LoginFailure.key == key))
+
+
+def password_link(db: Session, user: User, hours: int) -> str:
+    """A token for one password change. Only its hash is stored."""
+    db.execute(delete(PasswordLink).where(PasswordLink.expires_at < now()))
+    token = secrets.token_urlsafe(32)
+    db.add(PasswordLink(token_hash=digest(token), user_id=user.id, expires_at=now() + timedelta(hours=hours)))
+    return token
+
+
+def use_password_link(db: Session, token: str, password: str) -> User | None:
+    """Sets the password, then ends every link and login this person had."""
+    link = db.get(PasswordLink, digest(token), with_for_update=True)
+    if not link or link.expires_at < now():
+        return None
+    user = db.get(User, link.user_id)
+    user.password_hash, user.must_change_password = hash_password(password), False
+    db.execute(delete(PasswordLink).where(PasswordLink.user_id == user.id))
+    end_all_sessions(db, user)
+    clear_failures(db, user.email)
+    return user

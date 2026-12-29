@@ -38,15 +38,17 @@ def rationale(intent: str, concern: str, whatsapp: bool) -> str:
     return f"{text[0].upper()}{text[1:]}. Hot starts at 70 points and warm at 35."
 
 
-def next_step(intent: str, whatsapp: bool, number: str) -> tuple[str, str]:
+def next_step(intent: str, whatsapp: bool, number: str, plan: bool = False) -> tuple[str, str]:
     channel = "They didn't agree to WhatsApp, so call them."
     if whatsapp:
         channel = "They agreed to WhatsApp, so send it there."
         if not number:
             channel = "They agreed to WhatsApp, but this call has no phone number."
     return {
-        "booking_requested": ("Send the payment link", channel),
-        "details_requested": ("Share the details they asked for", channel),
+        "booking_requested": ("Confirm the meeting", "Message or call them with the day and time.")
+        if plan
+        else ("Send the payment link", channel),
+        "details_requested": ("Send their growth plan" if plan else "Share the details they asked for", channel),
         "callback": ("Call them back", "Check the conversation for a time that suits them."),
         "declined": ("No follow-up needed", "They weren't interested this time."),
         "do_not_contact": ("Don't contact them again", "We won't call this number again."),

@@ -7,7 +7,8 @@ export const INTENT: Record<string, string> = {
   declined: "Not interested", do_not_contact: "Don't contact again", wrong_number: "Wrong number", "": "Not clear",
 };
 export const CONCERN: Record<string, string> = {
-  stress: "Exam stress", digital: "Phone and screens", revision: "Preparation", other: "Something else", "": "Not clear",
+  stress: "Exam stress", digital: "Phone and screens", revision: "Preparation",
+  admissions: "Low admissions", enquiries: "Enquiries not converting", front_office: "Front office", other: "Something else", "": "Not clear",
 };
 export const CALL_STATE: Record<string, string> = {
   "": "Not called", queued: "In line", calling: "Calling now", talked: "Talked", no_answer: "No answer",
@@ -28,6 +29,17 @@ export const callHours = (c: Calling) => `${hour(c.start_hour)} to ${hour(c.end_
 
 export function Heat({ status }: { status: Status }) {
   return <span className={`heat ${status}`}><i aria-hidden="true" />{STATUS[status]}</span>;
+}
+
+const BARS = [14, 30, 52, 26, 70, 96, 44, 82, 60, 100, 38, 74, 50, 88, 34, 62, 24, 46, 18, 32];
+
+/** The sound wave beside the login form. */
+export function Pulse() {
+  return (
+    <svg viewBox="0 0 400 200" preserveAspectRatio="none" aria-hidden="true" className="pulse">
+      {BARS.map((h, i) => <rect key={i} className={`b${i % 5} ${h === 100 ? "hot" : ""}`} x={i * 20 + 7} y={100 - h * 0.9} width="6" height={h * 1.8} />)}
+    </svg>
+  );
 }
 
 /** The score as a ring, 0 to 100. */

@@ -197,6 +197,48 @@ class Lead(Base):
     transcript: Mapped[list] = mapped_column(JSON, default=list)
     followed_up: Mapped[bool] = mapped_column(default=False)
     note: Mapped[str] = mapped_column(String(1000), default="")
+    # What goes in this school's growth plan: school, admissions and fee
+    plan: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class Message(Base):
+    """One WhatsApp message to a lead: sending -> sent, failed or unclear."""
+
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("app.accounts.id"), index=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("app.leads.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    kind: Mapped[str] = mapped_column(String(10))  # details or plan
+    phone: Mapped[str] = mapped_column(String(15))
+    text: Mapped[str] = mapped_column(String(600), default="")
+    status: Mapped[str] = mapped_column(String(10), default="sending")
+    detail: Mapped[str] = mapped_column(String(200), default="")
+    whatsapp_id: Mapped[str] = mapped_column(String(200), default="")
+    requested_by: Mapped[str] = mapped_column(String(200), default="")
+    # Stops a double click from sending twice.
+    request_id: Mapped[str] = mapped_column(String(140), unique=True)
+
+
+class PasswordLink(Base):
+    """A link from an email that lets someone choose a password once."""
+
+    __tablename__ = "password_links"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("app.users.id"), index=True)
+    expires_at: Mapped[datetime]
+
+
+class Talk(Base):
+    """A call made from the website instead of a phone. Its token starts it once."""
+
+    __tablename__ = "talks"
+    call_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("app.accounts.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    created_by: Mapped[str] = mapped_column(String(200), default="")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    started: Mapped[bool] = mapped_column(default=False)
 
 
 def make_engine(url: str | None = None):
@@ -212,6 +254,8 @@ def make_engine(url: str | None = None):
     with engine.begin() as connection:
         connection.execute(text("CREATE SCHEMA IF NOT EXISTS app"))
     Base.metadata.create_all(engine)
+    with engine.begin() as connection:  # for databases made before growth plans
+        connection.execute(text("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS plan JSONB"))
     return engine
 
 

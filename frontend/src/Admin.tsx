@@ -45,12 +45,15 @@ function NewLogin({ login }: { login: Login }) {
   return (
     <div className="narrow">
       <h1>Login ready</h1>
+      {!login.password ? <><p className="lede">We emailed {login.email} a link to choose their password. It works for 3 days.</p>
+        <p className="dim">If it doesn't arrive, ask them to check spam, or send it again from their account.</p>
+        <div className="row"><Link className="button primary" to={`/accounts/${login.id}`}>Open account</Link></div></> : <>
       <p className="lede">Send these to them. The password is shown only once, and they choose their own when they first log in.</p>
       <dl className="panel"><div><dt>Email</dt><dd>{login.email}</dd></div><div><dt>Temporary password</dt><dd className="mono">{login.password}</dd></div></dl>
       <div className="row">
         <button className="primary" onClick={() => navigator.clipboard.writeText(`Email: ${login.email}\nPassword: ${login.password}`).then(() => setCopied(true), () => setCopied(false))}>{copied ? "Copied" : "Copy both"}</button>
         <Link className="button" to={`/accounts/${login.id}`}>Open account</Link>
-      </div>
+      </div></>}
     </div>
   );
 }
@@ -97,7 +100,7 @@ export function AccountPage() {
   const p = Number(params.get("p")) || 1;
   const { data: s, error, reload } = useLoad<Detail>(`/admin/accounts/${id}?p=${p}`, (d) => (d.jobs.some((j) => ["queued", "calling"].includes(j.status)) ? 5_000 : undefined));
   const [login, setLogin] = useState<Login | null>(null);
-  const [ask, setAsk] = useState<"password" | "call" | "pause" | null>(null);
+  const [ask, setAsk] = useState<"password" | "link" | "call" | "pause" | null>(null);
   const [said, setSaid] = useState("");
   const { busy, error: failed, setError, run } = useAction();
   if (login) return <NewLogin login={login} />;
@@ -109,13 +112,16 @@ export function AccountPage() {
     setAsk(null); await reload();
   });
   const yes = () => ask === "pause" ? change({ active: false }) : run(async () => {
-    if (ask === "password") setLogin(await api<Login>(`/admin/accounts/${s.id}/password`, "POST"));
+    if (ask === "link") {
+      const { email } = await api<{ email: string }>(`/admin/accounts/${s.id}/password-link`, "POST");
+      setSaid(`Link sent to ${email}.`); setAsk(null);
+    } else if (ask === "password") setLogin(await api<Login>(`/admin/accounts/${s.id}/password`, "POST"));
     else {
       const { queued } = await api<{ queued: number }>(`/admin/accounts/${s.id}/calls`, "POST");
       setSaid(`${plural(queued, "call")} lined up.`); setAsk(null); await reload();
     }
   });
-  const titles = { password: ["Reset this password?", "Reset password"], call: [`Call ${plural(s.fresh, s.kind.person, s.kind.people)}?`, "Start calling"], pause: ["Pause this account?", "Pause account"] };
+  const titles = { link: ["Email a password link?", "Send email"], password: ["Give a temporary password?", "Reset password"], call: [`Call ${plural(s.fresh, s.kind.person, s.kind.people)}?`, "Start calling"], pause: ["Pause this account?", "Pause account"] };
   return (
     <>
       <p className="crumb"><Link to="/">Accounts</Link></p>
@@ -135,7 +141,7 @@ export function AccountPage() {
           <label className="check"><input type="checkbox" checked={s.can_call} disabled={busy || !s.active || !s.kind.has_script} onChange={(e) => change({ can_call: e.target.checked })} /><span>Can make calls<small>{s.kind.has_script ? `Switch on once their ${s.kind.people} have agreed to calls` : "Coming soon for this type. The voice agent has no script for it yet."}</small></span></label>
           <label className="check"><input type="checkbox" checked={s.takes_incoming} disabled={busy || !s.kind.has_script} onChange={(e) => change({ takes_incoming: e.target.checked })} /><span>Phone number linked here<small>All incoming calls go to this account. Only one can have it.</small></span></label>
           <div className="row">
-            <button onClick={() => setAsk("password")}>Reset password</button>
+            <button onClick={() => setAsk("link")}>Email password link</button><button onClick={() => setAsk("password")}>Temporary password</button>
             {s.active ? <button onClick={() => setAsk("pause")}>Pause account</button> : <button className="primary" disabled={busy} onClick={() => change({ active: true })}>Restart account</button>}
           </div>
         </section>
@@ -153,6 +159,7 @@ export function AccountPage() {
       <section className="card"><div className="head"><h2>Wallet history</h2></div><WalletRows rows={s.entries.rows} admin /></section>
       <Pager p={p} more={s.entries.more} go={(n) => setParams(n > 1 ? { p: String(n) } : {})} />
       <Confirm open={!!ask} title={ask ? titles[ask][0] : ""} action={ask ? titles[ask][1] : ""} busy={busy} error={failed} onYes={yes} onNo={() => { setAsk(null); setError(""); }}>
+        {ask === "link" && <p>{s.email} gets a link to choose a new password. Their current one works until they use it.</p>}
         {ask === "password" && <p>{s.email} is logged out everywhere and gets a new temporary password.</p>}
         {ask === "pause" && <p>They can't log in and their waiting calls are cancelled. Their data and credits stay.</p>}
         {ask === "call" && <p>The agent will phone them one after another{s.calling.open_now ? ", starting now" : `, from ${callHours(s.calling)}`}. This uses {s.name}'s credits.</p>}

@@ -5,12 +5,15 @@ Run: uvicorn app.main:app --port 8100
 """
 
 import hmac
+import logging
 import os
+import secrets
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -19,14 +22,16 @@ from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from . import calling, excel, scoring, security
+from . import calling, excel, growth_plan, mailer, scoring, security, whatsapp
 from .db import (
     Account,
     Contact,
     Entry,
     Job,
     Lead,
+    Message,
     Plan,
+    Talk,
     Upload,
     User,
     balance,
@@ -41,7 +46,13 @@ AGENT_TOKEN = os.getenv("AGENT_TOKEN", "")
 SITES = [s.strip().rstrip("/") for s in os.getenv("SITES", "http://localhost:5180").split(",") if s.strip()]
 IST = timezone(timedelta(hours=5, minutes=30))
 PAGE = 50
+MAX_TALK_SECONDS = 300
+NOT_CALLABLE = ("do_not_contact", "wrong_number")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+# Where the website connects for a browser call: the voice agent's address.
+TALK_URL = os.getenv("TALK_URL") or os.getenv("AGENT_URL", "").replace("http", "ws", 1).rstrip("/") + "/talk"
+log = logging.getLogger("dashboard")
 
 engine = make_engine()
 call_settings = calling.Settings.from_env()
@@ -75,6 +86,9 @@ CONCERN = {
     "stress": "Exam stress",
     "digital": "Phone and screens",
     "revision": "Preparation",
+    "admissions": "Low admissions",
+    "enquiries": "Enquiries not converting",
+    "front_office": "Front office",
     "other": "Something else",
     "": "Not clear",
 }
@@ -241,6 +255,44 @@ def change_password(db: DB, user: SignedIn, form: NewPassword):
     return {"token": token, "user": user_json(user)}
 
 
+class ForgotPassword(BaseModel):
+    email: str = Field(max_length=200)
+
+
+@app.post("/api/password/forgot")
+def forgot_password(db: DB, form: ForgotPassword, later: BackgroundTasks):
+    """Emails a link. The answer is the same whether or not the email has a login."""
+    if not mailer.ready():
+        raise HTTPException(503, "Reset emails aren't set up yet. Ask your account manager for a new password.")
+    email = form.email.strip().lower()
+    key = f"forgot|{email}"
+    if security.too_many_failures(db, key, limit=3):
+        raise HTTPException(429, "We've sent a few links already. Check your spam folder, or try again in 15 minutes.")
+    security.note_failure(db, key)
+    user = db.scalar(select(User).where(User.email == email))
+    if user and (not user.account or user.account.active):
+        token = security.password_link(db, user, hours=1)
+        later.add_task(mailer.send, mailer.password_email(user.email, token, new=False))
+    db.commit()
+    return {}
+
+
+class LinkPassword(BaseModel):
+    token: str = Field(max_length=100)
+    new: str = Field(max_length=200)
+
+
+@app.post("/api/password/reset")
+def reset_with_link(db: DB, form: LinkPassword):
+    if len(form.new) < security.MIN_PASSWORD:
+        raise HTTPException(400, f"Use at least {security.MIN_PASSWORD} characters.")
+    user = security.use_password_link(db, form.token, form.new)
+    if not user:
+        raise HTTPException(400, "This link has expired or was already used. Ask for a new one.")
+    db.commit()
+    return {"admin": user.is_admin}
+
+
 # --- Account ------------------------------------------------------------------------------
 
 account = APIRouter(prefix="/api")
@@ -249,8 +301,16 @@ account = APIRouter(prefix="/api")
 def channel(db: Session, lead: Lead) -> str:
     if lead.call_id.startswith("browser-"):
         return "Browser test"
+    if lead.call_id.startswith("web-"):
+        return "Browser call"
     placed = db.scalar(select(Job.id).where(Job.call_id == lead.call_id))
     return "Outgoing call" if placed else "Incoming call"
+
+
+def whatsapp_number(lead: Lead) -> str:
+    """The number they agreed to get WhatsApp messages on, or nothing."""
+    blocked = lead.intent == "do_not_contact" or (lead.contact and lead.contact.do_not_contact)
+    return lead.whatsapp_number if lead.whatsapp_consent and not blocked else ""
 
 
 def lead_json(lead: Lead, db: Session | None = None) -> dict:
@@ -262,10 +322,15 @@ def lead_json(lead: Lead, db: Session | None = None) -> dict:
         "score": lead.score, "intent": lead.intent, "concern": lead.pain_point, "summary": lead.summary,
         "name": contact.name if contact else "", "details": contact.details if contact else {},
         "seconds": lead.duration_seconds, "followed_up": lead.followed_up,
+        "can_call": bool(lead.phone) and lead.intent not in NOT_CALLABLE and not (contact and contact.do_not_contact),
+        "agreed": bool(contact and contact.agreed),
+        "can_whatsapp": bool(whatsapp_number(lead)),
     }  # fmt: skip
     if full:
+        kind = KINDS[db.get(Account, lead.account_id).kind]
+        sent = select(Message).where(Message.lead_id == lead.id).order_by(Message.id.desc()).limit(10)
         rules = (lead.intent, lead.pain_point, lead.whatsapp_consent)
-        title, how = scoring.next_step(lead.intent, lead.whatsapp_consent, lead.whatsapp_number)
+        title, how = scoring.next_step(*rules[::2], lead.whatsapp_number, kind.makes_plan)
         data |= {
             "rationale": scoring.rationale(*rules),
             "next_step": {"title": title, "how": how},
@@ -275,6 +340,11 @@ def lead_json(lead: Lead, db: Session | None = None) -> dict:
             "do_not_contact": bool(contact and contact.do_not_contact),
             "agent_status": lead.agent_status, "credits": credits(lead.units), "note": lead.note,
             "transcript": lead.transcript,
+            "plan": lead.plan if kind.makes_plan else None,
+            "messages": [
+                {"id": m.id, "at": stamp(m.created_at), "kind": m.kind, "status": m.status, "detail": m.detail}
+                for m in db.scalars(sent)
+            ],
         }  # fmt: skip
     return data
 
@@ -357,7 +427,15 @@ PageNumber = Annotated[int, Query(ge=1, le=10_000)]
 @account.get("/leads")
 def list_leads(db: DB, user: AccountUser, status: Search = "", q: Search = "", days: Days = 0, p: PageNumber = 1):
     rows, more = paged(db, lead_query(user.account_id, status, q, days), p)
-    return {"rows": [lead_json(lead) for lead in rows], "more": more}
+    messaged = select(Message.lead_id).where(Message.lead_id.in_([lead.id for lead in rows]), Message.status == "sent")
+    messaged = set(db.scalars(messaged))
+    return {
+        "rows": [lead_json(lead) | {"messaged": lead.id in messaged} for lead in rows], "more": more,
+        "follow_up": {
+            "calling": calling_json(user.account), "balance": credits(balance(db, user.account_id)),
+            "whatsapp": whatsapp.ready("details"), "plans": whatsapp.ready("plan"),
+        },
+    }  # fmt: skip
 
 
 @account.get("/leads/download")
@@ -433,6 +511,230 @@ def rescore(db: DB, user: AccountUser, lead_id: int, form: Correction):
         calling.cancel_queued(db, lead.account_id, lead.contact.id)
     db.commit()
     return lead_json(lead, db)
+
+
+# --- Following up: call again, send a WhatsApp message, or mark as done
+
+
+class PickedLeads(BaseModel):
+    leads: list[int] = Field(min_length=1, max_length=PAGE)
+
+
+def own_leads(db: Session, user: User, ids: list[int]) -> list[Lead]:
+    query = select(Lead).where(Lead.account_id == user.account_id, Lead.id.in_(ids))
+    return list(db.scalars(query.options(selectinload(Lead.contact)).order_by(Lead.id.desc())))
+
+
+def contacts_by_phone(db: Session, user: User, phones: set[str]) -> dict[str, Contact]:
+    query = select(Contact).where(Contact.account_id == user.account_id, Contact.phone.in_(phones))
+    return {contact.phone: contact for contact in db.scalars(query)}
+
+
+class CallLeads(PickedLeads):
+    agreed: bool = False  # the user says these people agreed to another call
+
+
+@account.post("/leads/call")
+def call_leads(db: DB, user: AccountUser, form: CallLeads):
+    leads = [lead for lead in own_leads(db, user, form.leads) if lead.phone]
+    blocked = {lead.phone for lead in leads if lead.intent in NOT_CALLABLE}
+    known = contacts_by_phone(db, user, {lead.phone for lead in leads})
+    chosen: dict[str, Contact] = {}
+    for lead in leads:
+        contact = known.get(lead.phone)
+        if lead.phone in blocked or (contact and contact.do_not_contact):
+            continue
+        if not (contact and contact.agreed):
+            if not form.agreed:
+                continue
+            if not contact:  # they rang us, so they aren't in the contacts yet
+                contact = known[lead.phone] = Contact(account_id=user.account_id, phone=lead.phone, call_state="talked")
+                db.add(contact)
+                db.flush()
+            contact.agreed = True
+        lead.contact_id = lead.contact_id or contact.id
+        chosen[lead.phone] = contact
+    queued = 0
+    if chosen:
+        queued = queue_calls(db, user.account, [contact.id for contact in chosen.values()], user.email)["queued"]
+    return {"queued": queued, "skipped": len({lead.phone for lead in leads}) - queued}
+
+
+@account.post("/leads/done")
+def leads_done(db: DB, user: AccountUser, form: PickedLeads):
+    leads = own_leads(db, user, form.leads)
+    for lead in leads:
+        lead.followed_up = True
+    db.commit()
+    return {"changed": len(leads)}
+
+
+FORM_ID = Field(min_length=8, max_length=60)  # the same form sent twice counts once
+
+
+def send_messages(db: Session, user: User, kind: str, form_id: str, jobs: list[tuple], pdf: tuple = ()) -> dict:
+    """jobs are (lead, words for the template, text to keep). Sends each once and saves what happened."""
+    rows = []
+    for lead, words, text in jobs:
+        key = f"{form_id}:{lead.id}"
+        if db.scalar(select(Message.id).where(Message.request_id == key)):
+            continue
+        row = Message(account_id=user.account_id, lead_id=lead.id, kind=kind, phone=whatsapp_number(lead),
+                      text=text[:600], requested_by=user.email, request_id=key)  # fmt: skip
+        db.add(row)
+        rows.append((row, words))
+    try:
+        db.commit()  # saved before sending, so a crash or double click can't send twice
+    except IntegrityError:
+        raise HTTPException(409, "These messages are already being sent.")
+
+    stop = []  # set once Meta says nobody would get it
+
+    def deliver(row: Message, words: list[str]) -> tuple[str, str, str]:
+        if stop:
+            return "failed", stop[0], ""
+        try:
+            return "sent", "", whatsapp.send(kind, row.phone, words, *pdf)
+        except whatsapp.NotSent as error:
+            if error.everyone:
+                stop.append(str(error))
+            return "failed", str(error), ""
+        except Exception as error:
+            log.error("WhatsApp message %s: no clear answer: %s", row.id, type(error).__name__)
+            return "unclear", "WhatsApp gave no clear answer. It may have arrived.", ""
+
+    with ThreadPoolExecutor(5) as pool:
+        results = list(pool.map(lambda item: deliver(*item), rows))
+    for (row, _), (status, detail, sent_id) in zip(rows, results, strict=True):
+        row.status, row.detail, row.whatsapp_id = status, detail, sent_id
+    db.commit()
+    count_of = [result[0] for result in results].count
+    problem = next((detail for status, detail, _ in results if status != "sent"), "")
+    return {"sent": count_of("sent"), "failed": count_of("failed"), "unclear": count_of("unclear"), "problem": problem}
+
+
+class WhatsAppLeads(PickedLeads):
+    form_id: str = FORM_ID
+    details: str = Field(max_length=500)
+
+
+@account.post("/leads/whatsapp")
+def whatsapp_leads(db: DB, user: AccountUser, form: WhatsAppLeads):
+    if not whatsapp.ready("details"):
+        raise HTTPException(400, "WhatsApp messages aren't set up yet.")
+    details = " ".join(form.details.split())
+    if not details:
+        raise HTTPException(400, "Write the details to send.")
+    leads = own_leads(db, user, form.leads)
+    stopped = {
+        phone
+        for phone, contact in contacts_by_phone(db, user, {whatsapp_number(lead) for lead in leads}).items()
+        if contact.do_not_contact
+    }
+    jobs = {}
+    for lead in leads:  # one message for each number, however many calls it had
+        number = whatsapp_number(lead)
+        if number and number not in stopped and number not in jobs:
+            name = (lead.contact and lead.contact.name) or "there"
+            jobs[number] = (lead, [name, user.account.name, details], details)
+    return send_messages(db, user, "details", form.form_id, list(jobs.values())) | {"skipped": len(leads) - len(jobs)}
+
+
+class PlanForm(BaseModel):
+    school: str = Field(max_length=90)
+    admissions: int = Field(ge=1, le=99_999)
+    fee: int = Field(ge=1, le=9_999_999)
+
+
+def plan_lead(db: Session, lead_id: int, user: User) -> Lead:
+    lead = own(db, Lead, lead_id, user)
+    if not KINDS[user.account.kind].makes_plan:
+        raise HTTPException(404, "Not found.")
+    return lead
+
+
+def plan_pdf(lead: Lead) -> tuple[bytes, str]:
+    plan = lead.plan or {}
+    if not (plan.get("school") and plan.get("admissions") and plan.get("fee")):
+        raise HTTPException(400, "Fill in the school's name, admissions and fee, then save.")
+    if not growth_plan.PDF.is_file():
+        raise HTTPException(503, "The growth plan's design file is missing on the server.")
+    letters = "".join(c if c.isascii() and c.isalnum() else " " for c in plan["school"].replace("'", ""))
+    return growth_plan.make(**plan), f"Admission_Growth_Plan_{'_'.join(letters.split())}.pdf"
+
+
+@account.post("/leads/{lead_id}/plan")
+def save_plan(db: DB, user: AccountUser, lead_id: int, form: PlanForm):
+    lead = plan_lead(db, lead_id, user)
+    school = " ".join(form.school.split())
+    if not school:
+        raise HTTPException(400, "Enter the school's name.")
+    if not growth_plan.can_write(school):
+        raise HTTPException(400, "Write the school's name in English letters.")
+    lead.plan = {"school": school, "admissions": form.admissions, "fee": form.fee}
+    db.commit()
+    return lead_json(lead, db)
+
+
+@account.get("/leads/{lead_id}/plan.pdf")
+def download_plan(db: DB, user: AccountUser, lead_id: int):
+    pdf, name = plan_pdf(plan_lead(db, lead_id, user))
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})  # fmt: skip
+
+
+class SendPlan(BaseModel):
+    form_id: str = FORM_ID
+
+
+@account.post("/leads/{lead_id}/plan/send")
+def send_plan(db: DB, user: AccountUser, lead_id: int, form: SendPlan):
+    lead = plan_lead(db, lead_id, user)
+    number = whatsapp_number(lead)
+    contact = contacts_by_phone(db, user, {number}).get(number)
+    if not number or (contact and contact.do_not_contact):
+        raise HTTPException(400, "They haven't agreed to WhatsApp messages on a number we know.")
+    if not whatsapp.ready("plan"):
+        raise HTTPException(400, "Sending plans on WhatsApp isn't set up yet. Download the PDF and send it yourself.")
+    pdf, name = plan_pdf(lead)
+    try:
+        pdf_id = whatsapp.upload_pdf(pdf, name)
+    except whatsapp.NotSent as error:
+        raise HTTPException(502, str(error))
+    except (OSError, ValueError, KeyError):
+        raise HTTPException(502, "Couldn't reach WhatsApp. Nothing was sent. Try again.")
+    words = [(lead.contact and lead.contact.name) or "there", lead.plan["school"]]
+    result = send_messages(db, user, "plan", form.form_id, [(lead, words, name)], (pdf_id, name))
+    if result["problem"]:
+        raise HTTPException(502, result["problem"])
+    return lead_json(lead, db)
+
+
+# --- Talking to the agent from the website
+
+
+@account.post("/talk")
+def start_talk(db: DB, user: AccountUser):
+    """A pass for one browser call. The website hands it to the voice agent, which checks it."""
+    if not KINDS[user.account.kind].has_script:
+        raise HTTPException(400, "The voice agent has no script for this type of account yet.")
+    if not TALK_URL.startswith("ws"):
+        raise HTTPException(503, "Browser calls aren't set up on the server yet.")
+    if balance(db, user.account_id) <= 0:
+        raise HTTPException(400, "The wallet is empty. Add credits to talk to the agent.")
+    recent = select(Talk.call_id).where(
+        Talk.account_id == user.account_id, Talk.created_at > now() - timedelta(minutes=10)
+    )
+    if count(db, recent) >= 10:
+        raise HTTPException(429, "That's a lot of calls in a short time. Try again in 10 minutes.")
+    token = secrets.token_urlsafe(32)
+    call_id = f"web-{secrets.token_hex(12)}"
+    db.add(Talk(call_id=call_id, account_id=user.account_id, created_by=user.email, token_hash=security.digest(token)))
+    db.commit()
+    return {"token": token, "url": TALK_URL}
+
+
+# --- Contacts
 
 
 def contact_json(contact: Contact) -> dict:
@@ -764,10 +1066,21 @@ def create_account(db: DB, user: AdminUser, form: NewAccount):
     db.add(row)
     db.flush()
     password = security.temporary_password()
-    db.add(User(email=email, password_hash=security.hash_password(password), must_change_password=True,
-                account_id=row.id))  # fmt: skip
+    login = User(email=email, password_hash=security.hash_password(password), must_change_password=True,
+                 account_id=row.id)  # fmt: skip
+    db.add(login)
     db.commit()
+    if email_link(db, login, new=True):
+        return {"id": row.id, "email": email, "password": ""}
     return {"id": row.id, "email": email, "password": password}
+
+
+def email_link(db: Session, login: User, new: bool) -> bool:
+    if not mailer.ready():
+        return False
+    token = security.password_link(db, login, hours=72 if new else 1)
+    db.commit()
+    return mailer.send(mailer.password_email(login.email, token, new))
 
 
 def find_account(db: Session, account_id: int, lock: bool = False) -> Account:
@@ -873,6 +1186,17 @@ def reset_password(db: DB, user: AdminUser, account_id: int):
     return {"id": row.id, "email": login.email, "password": password}
 
 
+@admin.post("/accounts/{account_id}/password-link")
+def send_password_link(db: DB, user: AdminUser, account_id: int):
+    row = find_account(db, account_id)
+    login = db.scalar(select(User).where(User.account_id == row.id))
+    if not mailer.ready():
+        raise HTTPException(503, "Emails aren't set up on the server yet.")
+    if not email_link(db, login, new=login.must_change_password):
+        raise HTTPException(502, "The email couldn't be sent. Try again, or give them a temporary password.")
+    return {"email": login.email}
+
+
 @admin.post("/accounts/{account_id}/calls")
 def admin_start_calls(db: DB, user: AdminUser, account_id: int):
     return queue_calls(db, find_account(db, account_id), None, user.email)
@@ -929,11 +1253,13 @@ def match_call(db: Session, call_id: str, phone: str) -> tuple[int | None, Conta
     """Which account a call belongs to, and which parent."""
     if job := db.scalar(select(Job).where(Job.call_id == call_id)):
         return job.account_id, job.contact, job
+    if talk := db.get(Talk, call_id):
+        return talk.account_id, None, None
     linked = db.scalar(select(Account.id).where(Account.takes_incoming))
     if linked:  # our one phone number is linked to this account, so every incoming call is theirs
         known = select(Contact).where(Contact.account_id == linked, Contact.phone == phone)
         return linked, db.scalar(known), None
-    if phone:  # not linked to anyone: the account that called them last: the account that called them last
+    if phone:  # not linked to anyone: the account that called them last
         found = db.scalar(
             select(Contact)
             .where(Contact.phone == phone)
@@ -947,13 +1273,40 @@ def match_call(db: Session, call_id: str, phone: str) -> tuple[int | None, Conta
 
 @app.get("/api/agent/caller", dependencies=[Depends(agent_only)])
 def caller(db: DB, call_id: Search, phone: Search = ""):
-    _, contact, _ = match_call(db, call_id, excel.clean_phone(phone))
-    if not contact:
-        return {"phone": "", "parent_name": "", "child_name": ""}
+    """Which script to use, and what we know about the person."""
+    account_id, contact, job = match_call(db, call_id, excel.clean_phone(phone))
+    row = db.get(Account, account_id) if account_id else None
+    details = contact.details if contact else {}
+    earlier = ""
+    if contact and job:  # we are ringing them again, so the agent should know what was said
+        last = select(Lead.summary).where(Lead.contact_id == contact.id, Lead.summary != "")
+        earlier = db.scalar(last.order_by(Lead.ended_at.desc()).limit(1)) or ""
     return {
-        "phone": contact.phone, "parent_name": contact.name,
-        "child_name": contact.details.get("child_name", ""),
+        "agent": row.kind if row else "school", "phone": contact.phone if contact else "",
+        "parent_name": contact.name if contact else "", "child_name": details.get("child_name", ""),
+        "school_name": details.get("school_name", ""), "admissions": details.get("admissions", ""),
+        "earlier": earlier,
     }  # fmt: skip
+
+
+class TalkToken(BaseModel):
+    token: str = Field(max_length=100)
+
+
+@app.post("/api/agent/talk", dependencies=[Depends(agent_only)])
+def claim_talk(db: DB, form: TalkToken):
+    """The voice agent swaps a browser's pass for the call it may make. Works once, for a minute."""
+    query = select(Talk).where(Talk.token_hash == security.digest(form.token)).with_for_update()
+    talk = db.scalar(query)
+    if not talk or talk.started or talk.created_at < now() - timedelta(minutes=1):
+        raise HTTPException(404, "This call has expired. Start it again.")
+    talk.started = True
+    row = db.get(Account, talk.account_id)
+    seconds = min(MAX_TALK_SECONDS, balance(db, row.id) * 30)
+    db.commit()
+    if not row.active or seconds <= 0:
+        raise HTTPException(404, "This account can't make calls right now.")
+    return {"call_id": talk.call_id, "agent": row.kind, "seconds": seconds}
 
 
 @app.post("/api/agent/tick", dependencies=[Depends(agent_only)])
@@ -974,7 +1327,9 @@ class FinishedCall(BaseModel):
     ended_at: AwareDatetime
     caller: str = Field("", max_length=30)
     duration_seconds: int = Field(0, ge=0, le=14_400)
-    pain_point: Literal["stress", "digital", "revision", "other"] | None = None
+    pain_point: Literal[tuple(key for key in CONCERN if key)] | None = None
+    school_name: str = Field("", max_length=300)
+    admissions: int | None = None
     intent: str | None = None
     whatsapp_consent: bool = False
     whatsapp_number: str | None = Field(None, max_length=40)
@@ -982,6 +1337,20 @@ class FinishedCall(BaseModel):
     score: int = Field(0, ge=0, le=100)
     status: Literal["hot", "warm", "cold", "needs_review"]
     transcript: list[Line] = Field(max_length=500)
+
+
+def first_plan(row: Account, contact: Contact | None, call: FinishedCall) -> dict | None:
+    """What the growth plan starts with. A person checks it before it is sent."""
+    if not KINDS[row.kind].makes_plan:
+        return None
+    details = contact.details if contact else {}
+    school = details.get("school_name") or " ".join(call.school_name.split())[:90]
+    written = "".join(c for c in details.get("admissions", "") if c.isdigit())
+    admissions = int(written) if written else call.admissions or 0
+    return {
+        "school": school if growth_plan.can_write(school) else "",
+        "admissions": admissions if 0 < admissions < 100_000 else 0, "fee": growth_plan.FEE,
+    }  # fmt: skip
 
 
 @app.post("/api/agent/calls", dependencies=[Depends(agent_only)])
@@ -1010,8 +1379,9 @@ def finished_call(db: DB, call: FinishedCall):
             units = charge_call(db, account_id, call.call_id, seconds, "")
     else:
         seconds = call.duration_seconds
-        who = (contact and contact.name) or phone or "browser test"
-        units = charge_call(db, account_id, call.call_id, seconds, f"Call from {who}")
+        browser = call.call_id.startswith("web-")
+        who = (contact and contact.name) or phone or "a browser"
+        units = charge_call(db, account_id, call.call_id, seconds, "Browser call" if browser else f"Call from {who}")
     lead = Lead(
         account_id=account_id, contact_id=contact.id if contact else None, call_id=call.call_id,
         ended_at=call.ended_at.astimezone(timezone.utc).replace(tzinfo=None, microsecond=0),
@@ -1019,6 +1389,7 @@ def finished_call(db: DB, call: FinishedCall):
         agent_status=call.status, score=call.score, pain_point=call.pain_point or "",
         intent=intent, whatsapp_consent=call.whatsapp_consent,
         whatsapp_number=excel.clean_phone(call.whatsapp_number) or (phone if call.whatsapp_consent else ""),
+        plan=first_plan(db.get(Account, account_id), contact, call),
         summary=call.call_summary, transcript=[line.model_dump() for line in call.transcript],
     )  # fmt: skip
     db.add(lead)

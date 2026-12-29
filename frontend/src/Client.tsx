@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { download, useAction, useLoad, type Entry, type Lead, type Plan, type Status, useKind } from "./api";
+import { download, useAction, useLoad, type Entry, type Lead, type FollowUpInfo, type Plan, type Status, useKind } from "./api";
 import { CONCERN, Empty, Heat, INTENT, length, Loading, Notice, num, Pager, plural, rupees, STATUS, WalletRows, when, Score } from "./ui";
+import { FollowUp } from "./FollowUp";
 import { LeadPanel } from "./LeadPanel";
 import { Wave } from "./Wave";
 
@@ -37,7 +38,7 @@ export function Dashboard() {
   const total = ORDER.reduce((sum, s) => sum + data.counts[s], 0);
   return (
     <>
-      <div className="title"><h1>Overview</h1><Link className="button primary" to="/contacts">Add contacts</Link></div>
+      <div className="title"><h1>Overview</h1><div className="row"><Link className="button" to="/talk">Talk to your agent</Link><Link className="button primary" to="/contacts">Add contacts</Link></div></div>
       <ul className="tiles">
         <li className="hot"><Link to="/leads?status=hot"><span>Hot leads</span><b>{num(data.counts.hot)}</b><small>{data.waiting.length ? `${num(data.waiting.length)}${data.waiting.length === 6 ? " or more" : ""} to follow up` : "All followed up"}</small></Link></li>
         <li><Link to="/leads"><span>Calls</span><b>{num(total)}</b><small>{num(data.counts.warm)} warm, {num(data.counts.cold)} cold</small></Link></li>
@@ -86,8 +87,17 @@ export function Leads() {
   const { id } = useParams();
   const navigate = useNavigate();
   const f = useFilters();
-  const { data, error, reload, stale } = useLoad<{ rows: Lead[]; more: boolean }>(`/leads?${f.query}`);
+  const { data, error, reload, stale } = useLoad<{ rows: Lead[]; more: boolean; follow_up: FollowUpInfo }>(`/leads?${f.query}`);
   const { busy, error: failed, run } = useAction();
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [said, setSaid] = useState("");
+  useEffect(() => setPicked(new Set()), [f.query]);
+  const chosen = data?.rows.filter((l) => picked.has(l.id)) ?? [];
+  const toggle = (id: number, on: boolean) => {
+    const next = new Set(picked);
+    if (on) next.add(id); else next.delete(id);
+    setPicked(next);
+  };
   const filters = new URLSearchParams(f.query);
   filters.delete("p");
   const filtered = !!filters.toString();
@@ -96,7 +106,7 @@ export function Leads() {
       <div className="title"><h1>Leads</h1>
         <button className="primary" disabled={busy || !data?.rows.length} onClick={() => run(() => download(`/leads/download?${filters}`, `leads-${new Date().toLocaleDateString("en-CA")}.xlsx`))}>{busy ? "Preparing…" : "Download Excel"}</button>
       </div>
-      <Notice bad>{failed}</Notice>
+      <Notice bad>{failed}</Notice><Notice>{said}</Notice>
       <div className="filters">
         <div className="tabs" role="group" aria-label="Status">
           <button aria-pressed={!f.get("status")} onClick={() => f.set({ status: "" })}>All</button>
@@ -110,13 +120,18 @@ export function Leads() {
       {!data ? <Loading error={error} retry={reload} /> : !data.rows.length ? (
         <Empty title={filtered ? "No leads match" : "No leads yet"}><p>{filtered ? "Try another status or period." : "Each finished call becomes a lead here."}</p></Empty>
       ) : (
+        <>
+        {chosen.length < data.rows.length && <button className="phone-only" onClick={() => setPicked(new Set(data.rows.map((l) => l.id)))}>Select all on this page</button>}
+        {chosen.length > 0 && <div className="callbar picked"><p><b>{plural(chosen.length, "lead")} selected</b></p>
+          <FollowUp leads={chosen} info={data.follow_up} onDone={async (text) => { setSaid(text); setPicked(new Set()); await reload(); }} /></div>}
         <table className={stale ? "stale" : ""}>
-          <thead><tr><th>Score</th><th>Status</th><th>{kind.name_label}</th><th>What they want</th><th>What they said</th><th>Called</th><th className="n">Length</th></tr></thead>
+          <thead><tr><th className="tick"><input type="checkbox" aria-label="Select every lead on this page" checked={chosen.length === data.rows.length} onChange={(e) => setPicked(new Set(e.target.checked ? data.rows.map((l) => l.id) : []))} /></th><th>Score</th><th>Status</th><th>{kind.name_label}</th><th>What they want</th><th>What they said</th><th>Called</th><th className="n">Length</th></tr></thead>
           <tbody>
             {data.rows.map((l) => (
               <tr key={l.id}>
+                <td className="tick"><input type="checkbox" aria-label={`Select ${l.name || l.phone || "unknown caller"}`} checked={picked.has(l.id)} onChange={(e) => toggle(l.id, e.target.checked)} /></td>
                 <td data-label="Score"><Score small score={l.score} status={l.status} /></td>
-                <td data-label="Status"><Heat status={l.status} />{l.followed_up && <small className="done">Followed up</small>}</td>
+                <td data-label="Status"><Heat status={l.status} />{l.followed_up && <small className="done">Followed up</small>}{l.messaged && <small className="done">WhatsApp sent</small>}</td>
                 <td data-label={kind.name_label}><Link className="strong stretch" to={`/leads/${l.id}?${f.query}`}>{l.name || l.phone || "Unknown caller"}</Link>{kind.fields[0] && l.details[kind.fields[0].key] && <small>{l.details[kind.fields[0].key]}</small>}</td>
                 <td data-label="What they want">{INTENT[l.intent] ?? "Not clear"}<small>{CONCERN[l.concern]}</small></td>
                 <td data-label="What they said" className="wide">{l.summary || "–"}</td>
@@ -126,9 +141,10 @@ export function Leads() {
             ))}
           </tbody>
         </table>
+        </>
       )}
       {data && <Pager p={f.p} more={data.more} go={(p) => f.set({ p: String(p) })} />}
-      {id && <LeadPanel key={id} id={id} onClose={() => navigate(`/leads?${f.query}`)} onChanged={reload} />}
+      {id && <LeadPanel key={id} id={id} info={data?.follow_up} onClose={() => navigate(`/leads?${f.query}`)} onChanged={reload} />}
     </>
   );
 }

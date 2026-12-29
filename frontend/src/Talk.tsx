@@ -1,0 +1,131 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { api, useKind, useLoad } from "./api";
+import { length, Notice, plural } from "./ui";
+
+const RATE = 16000;
+type Call = { hangUp: () => void; mute: (on: boolean) => void; level: () => number };
+
+/** Opens the microphone and the line to the agent. onEnd runs once, however the call ends. */
+async function connect(url: string, token: string, mic: MediaStream, sound: AudioContext, onReady: () => void, onEnd: (problem?: string) => void): Promise<Call> {
+  await sound.audioWorklet.addModule(`${import.meta.env.BASE_URL}mic.js`);
+  const socket = new WebSocket(url);
+  socket.binaryType = "arraybuffer";
+  const source = sound.createMediaStreamSource(mic);
+  const worklet = new AudioWorkletNode(sound, "mic", { numberOfOutputs: 0 });
+  const meter = sound.createAnalyser();
+  meter.connect(sound.destination);
+  const loudness = new Uint8Array(64);
+  let playing = new Set<AudioBufferSourceNode>();
+  let until = 0;
+  let ready = false;
+  let ended = false;
+
+  const finish = (problem?: string) => {
+    if (ended) return;
+    ended = true;
+    mic.getTracks().forEach((t) => t.stop());
+    socket.close();
+    // Let the last words play out before the sound is closed.
+    setTimeout(() => void sound.close().catch(() => {}), Math.max(0, until - sound.currentTime) * 1000);
+    onEnd(problem);
+  };
+  worklet.port.onmessage = (e) => { if (ready && socket.readyState === WebSocket.OPEN) socket.send(e.data); };
+  source.connect(worklet);
+  socket.onopen = () => socket.send(JSON.stringify({ token }));
+  socket.onmessage = ({ data }) => {
+    if (typeof data === "string") {
+      const said = JSON.parse(data) as { ready?: boolean; clear?: boolean; error?: string };
+      if (said.error) finish(said.error);
+      if (said.ready) { ready = true; onReady(); }
+      if (said.clear) { playing.forEach((p) => p.stop()); playing = new Set(); until = 0; }
+      return;
+    }
+    const samples = Float32Array.from(new Int16Array(data), (v) => v / 32768);
+    if (!samples.length) return;
+    const buffer = sound.createBuffer(1, samples.length, RATE);
+    buffer.copyToChannel(samples, 0);
+    const piece = sound.createBufferSource();
+    piece.buffer = buffer;
+    piece.connect(meter);
+    piece.onended = () => playing.delete(piece);
+    until = Math.max(until, sound.currentTime + 0.08); // a small cushion for uneven internet
+    piece.start(until);
+    until += buffer.duration;
+    playing.add(piece);
+  };
+  socket.onclose = () => finish(ready ? undefined : "The agent isn't reachable right now. Try again in a minute.");
+  return {
+    hangUp: () => { until = 0; finish(); },
+    mute: (on) => mic.getAudioTracks().forEach((t) => { t.enabled = !on; }),
+    level: () => { meter.getByteTimeDomainData(loudness); return Math.max(...loudness.map((v) => Math.abs(v - 128))) / 128; },
+  };
+}
+
+export function Talk() {
+  const kind = useKind();
+  const { data, reload } = useLoad<{ balance: number }>("/dashboard");
+  const [state, setState] = useState<"idle" | "starting" | "live" | "ended">("idle");
+  const [problem, setProblem] = useState("");
+  const [muted, setMuted] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [level, setLevel] = useState(0);
+  const call = useRef<Call | null>(null);
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; call.current?.hangUp(); }; }, []);
+  useEffect(() => {
+    if (state !== "live") return;
+    const began = Date.now();
+    const timer = setInterval(() => { setSeconds(Math.round((Date.now() - began) / 1000)); setLevel(call.current?.level() ?? 0); }, 120);
+    return () => clearInterval(timer);
+  }, [state]);
+
+  const start = async () => {
+    setProblem(""); setSeconds(0); setMuted(false); setState("starting");
+    const sound = new AudioContext(); // made on the click, or browsers keep it silent
+    let mic: MediaStream | undefined;
+    try {
+      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const { token, url } = await api<{ token: string; url: string }>("/talk", "POST");
+      const opened = await connect(url, token, mic, sound, () => here.current && setState("live"), (why) => {
+        call.current = null;
+        if (!here.current) return;
+        setProblem(why ?? "");
+        setState(why ? "idle" : "ended");
+        void reload();
+      });
+      call.current = opened;
+      if (!here.current) opened.hangUp();
+    } catch (e) {
+      mic?.getTracks().forEach((t) => t.stop());
+      void sound.close();
+      const name = (e as Error).name;
+      setProblem(name === "NotAllowedError" ? "Allow the microphone for this site, then try again." : name === "NotFoundError" ? "We couldn't find a microphone on this device." : (e as Error).message);
+      setState("idle");
+    }
+  };
+  const live = state === "live";
+  const empty = data && data.balance <= 0;
+  return (
+    <>
+      <div className="title"><h1>Talk to your agent</h1></div>
+      <section className="card talk">
+        <svg viewBox="0 0 210 80" className={live ? "live" : ""} aria-hidden="true">
+          {[0.35, 0.6, 0.85, 1, 0.85, 0.6, 0.35].map((share, i) => { const h = 8 + (live ? Math.min(1, level * 2.2) : 0.25) * share * 68; return <rect key={i} x={i * 30 + 8} y={40 - h / 2} width="14" height={h} rx="7" />; })}
+        </svg>
+        <p className="says" role="status">{state === "starting" ? "Connecting…" : live ? (muted ? "You're muted" : "The agent is listening") : state === "ended" ? "Call ended" : "Speak to the agent from this browser, with no phone call"}</p>
+        {live && <p className="clock">{length(seconds)}</p>}
+        {state === "ended" && <p>If you spoke, it shows up in <Link to="/leads">Leads</Link> in about a minute.</p>}
+        {state === "idle" && <p>{kind.has_script ? "It talks just as it does on a phone call. Use headphones if you hear an echo." : "The voice agent has no script for this type of account yet."}</p>}
+        <Notice bad>{problem}</Notice>
+        <div className="row">
+          {live ? <>
+            <button onClick={() => { call.current?.mute(!muted); setMuted(!muted); }}>{muted ? "Unmute" : "Mute"}</button>
+            <button className="primary" onClick={() => call.current?.hangUp()}>End call</button>
+          </> : <button className="primary" disabled={state === "starting" || !kind.has_script || !data || !!empty} onClick={start}>{state === "ended" ? "Talk again" : "Start talking"}</button>}
+        </div>
+        {data && <p className="dim">{empty ? "Your wallet is empty. Top up to talk." : `1 credit is 1 minute. You have ${plural(data.balance, "credit")}.`}</p>}
+      </section>
+    </>
+  );
+}

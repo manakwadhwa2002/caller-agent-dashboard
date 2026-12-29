@@ -25,6 +25,8 @@ class Kind:
     name_label: str
     has_script: bool
     fields: tuple[Field, ...] = ()
+    concerns: tuple[str, ...] = ("other",)  # keys of CONCERN in main.py
+    makes_plan: bool = False  # each lead can get its own growth plan PDF
 
 
 KINDS = {
@@ -38,6 +40,20 @@ KINDS = {
             Field("child_name", "Child name", "The call sounds more personal with it."),
             Field("grade", "Class", "For example 10.", 10, 20),
         ),
+        concerns=("stress", "digital", "revision", "other"),
+    ),
+    "growth": Kind(
+        label="School growth agent",
+        person="school",
+        people="schools",
+        name_label="Contact name",
+        has_script=True,
+        fields=(
+            Field("school_name", "School name", "Printed on their growth plan.", 34, 90),
+            Field("admissions", "Admissions a year", "Their usual number, for example 130.", 18, 6),
+        ),
+        concerns=("admissions", "enquiries", "front_office", "other"),
+        makes_plan=True,
     ),
     "office": Kind(
         label="Office agent",
@@ -69,5 +85,7 @@ def kind_json(key: str) -> dict:
         "people": kind.people,
         "name_label": kind.name_label,
         "has_script": kind.has_script,
+        "concerns": ["", *kind.concerns],
+        "makes_plan": kind.makes_plan,
         "fields": [{"key": f.key, "label": f.label, "limit": f.limit} for f in kind.fields],
     }

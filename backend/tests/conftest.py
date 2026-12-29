@@ -8,6 +8,13 @@ os.environ |= {
     "AGENT_TOKEN": "agent-secret",
     "CALLS_ENABLED": "0",
     "SITES": "http://site.test",
+    # Never the real ones: load_dotenv() doesn't replace what is already set.
+    "SMTP_USER": "",
+    "SMTP_PASS": "",
+    "WHATSAPP_TOKEN": "",
+    "TALK_URL": "wss://agent.test/talk",
+    "PLAN_PDF": "",
+    "PLAN_FEE": "50000",
 }
 
 import pytest  # noqa: E402

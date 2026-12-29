@@ -6,11 +6,12 @@ import { api, KindContext, session, useAction, type User } from "./api";
 import { Numbers } from "./Numbers";
 import { Dashboard, Leads, Wallet } from "./Client";
 import { Contacts } from "./Contacts";
-import { Empty, Loading, Notice } from "./ui";
+import { Forgot, Reset } from "./Passwords";
+import { Talk } from "./Talk";
+import { Empty, Loading, Notice, Pulse } from "./ui";
 import "./styles.css";
 
 type SignIn = (user: User, token: string) => void;
-const BARS = [14, 30, 52, 26, 70, 96, 44, 82, 60, 100, 38, 74, 50, 88, 34, 62, 24, 46, 18, 32];
 
 function Login({ admin, signIn }: { admin: boolean; signIn: SignIn }) {
   const [email, setEmail] = useState("");
@@ -25,9 +26,7 @@ function Login({ admin, signIn }: { admin: boolean; signIn: SignIn }) {
   };
   return (
     <main className="login">
-      <svg viewBox="0 0 400 200" preserveAspectRatio="none" aria-hidden="true" className="pulse">
-        {BARS.map((h, i) => <rect key={i} className={`b${i % 5} ${h === 100 ? "hot" : ""}`} x={i * 20 + 7} y={100 - h * 0.9} width="6" height={h * 1.8} />)}
-      </svg>
+      <Pulse />
       <form onSubmit={submit}>
         <p className="brand">Caller Agent</p>
         <h1>{admin ? "Admin login" : "Log in"}</h1>
@@ -35,7 +34,7 @@ function Login({ admin, signIn }: { admin: boolean; signIn: SignIn }) {
         <label>Password<input type="password" autoComplete="current-password" required maxLength={200} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
         <Notice bad>{error}</Notice>
         <button className="primary" disabled={busy}>{busy ? "Logging in…" : "Log in"}</button>
-        <p className="dim">{admin ? <Link to="/login">Not an admin? Log in here</Link> : "Forgot your password? Ask your account manager for a new one."}</p>
+        <p className="dim links"><Link to={`/forgot?email=${encodeURIComponent(email)}${admin ? "&admin=1" : ""}`}>Forgot your password?</Link>{admin ? <Link to="/login">Not an admin? Log in here</Link> : <Link to="/admin">Admin login</Link>}</p>
       </form>
     </main>
   );
@@ -79,7 +78,7 @@ function Shell({ user, signOut }: { user: User; signOut: () => void }) {
   useEffect(() => { window.scrollTo(0, 0); }, [page]);
   const links = user.must_change_password ? [] : user.admin
     ? [["/", "Accounts"], ["/plans", "Plans"]]
-    : [["/", "Home"], ["/leads", "Leads"], ["/contacts", "Contacts"], ["/numbers", "Numbers"], ["/wallet", "Wallet"]];
+    : [["/", "Home"], ["/leads", "Leads"], ["/contacts", "Contacts"], ["/talk", "Talk"], ["/numbers", "Numbers"], ["/wallet", "Wallet"]];
   return (
     <>
       <header className="bar">
@@ -95,6 +94,7 @@ function Shell({ user, signOut }: { user: User; signOut: () => void }) {
 function App() {
   const [user, setUser] = useState<User | null | undefined>(session.get() ? undefined : null);
   const [error, setError] = useState("");
+  const { pathname } = useLocation();
   const signIn: SignIn = (next, token) => { session.set(token); setUser(next); };
   const check = () => {
     setError("");
@@ -111,10 +111,12 @@ function App() {
     session.clear();
     setUser(null);
   };
+  if (pathname === "/reset") return <Routes><Route path="/reset" element={<Reset onDone={() => { session.clear(); setUser(null); }} />} /></Routes>;
   if (user === undefined) return <Loading error={error} retry={check} />;
   if (!user) return (
     <Routes>
       <Route path="/admin" element={<Login key="admin" admin signIn={signIn} />} />
+      <Route path="/forgot" element={<Forgot />} />
       <Route path="*" element={<Login key="school" admin={false} signIn={signIn} />} />
     </Routes>
   );
@@ -136,6 +138,7 @@ function App() {
           <Route path="/leads" element={<Leads />} />
           <Route path="/leads/:id" element={<Leads />} />
           <Route path="/contacts" element={<Contacts />} />
+          <Route path="/talk" element={<Talk />} />
           <Route path="/numbers" element={<Numbers />} />
           <Route path="/wallet" element={<Wallet />} />
           <Route path="*" element={lost} />

@@ -104,17 +104,23 @@ export function useAction() {
 export type User = { email: string; admin: boolean; must_change_password: boolean; account: string | null; kind: Kind | null };
 export type Kind = {
   key: string; label: string; person: string; people: string; name_label: string; has_script: boolean;
+  concerns: string[]; makes_plan: boolean;
   fields: { key: string; label: string; limit: number }[];
 };
 export type Status = "hot" | "warm" | "cold" | "needs_review";
 export type Lead = {
   id: number; ended_at: string; phone: string; status: Status; score: number; intent: string; concern: string;
   summary: string; name: string; details: Record<string, string>; seconds: number; followed_up: boolean;
+  can_call: boolean; agreed: boolean; can_whatsapp: boolean; messaged?: boolean;
 };
+/** What following up needs to know about the account. */
+export type FollowUpInfo = { calling: Calling; balance: number; whatsapp: boolean; plans: boolean };
+export type GrowthPlan = { school: string; admissions: number; fee: number };
 export type FullLead = Lead & {
   rationale: string; next_step: { title: string; how: string }; channel: string;
   contact_notes: string; whatsapp: string; do_not_contact: boolean; agent_status: Status;
   credits: number; note: string; transcript: { speaker: "agent" | "caller"; text: string }[];
+  plan: GrowthPlan | null; messages: { id: number; at: string; kind: "details" | "plan"; status: string; detail: string }[];
 };
 export type Contact = {
   id: number; name: string; phone: string; details: Record<string, string>; notes: string; agreed: boolean;

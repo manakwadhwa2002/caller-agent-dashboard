@@ -63,3 +63,37 @@ answer is unclear, we never dial again by ourselves.
 
 Tables are created on first start, but later changes to them aren't applied to an existing database. Add
 migrations (Alembic) before changing tables that hold real data.
+
+## Follow-ups, WhatsApp and growth plans
+
+On **Leads**, tick people (or open one) to have the agent call again, send a WhatsApp message or
+mark them as followed up. The agent is told what was said last time.
+
+WhatsApp only lets a business start a chat with a template Meta has approved. Make these two in
+WhatsApp Manager (category Marketing, language English), then put their names in `backend/.env`:
+
+`WHATSAPP_DETAILS_TEMPLATE`, blanks: name, business name, details
+
+> Hello {{1}}, this is {{2}}. Thank you for speaking with us. Here are the details you asked for: {{3}}. To ask anything, please call us.
+
+`WHATSAPP_PLAN_TEMPLATE`, with a **document** header, blanks: name, school name
+
+> Hello {{1}}, thank you for speaking with us. Here is the admission growth plan we prepared for {{2}}. To ask anything, please call us.
+
+"Sent" means WhatsApp accepted the message. Delivery and replies aren't tracked yet.
+
+A **School growth agent** account makes a plan for each lead. Its design is private, so it isn't in
+this repository: put the PDF at `backend/private/growth_plan.pdf` (see `app/growth_plan.py`) and
+the starting fee in `PLAN_FEE`.
+
+## Password emails
+
+With `SMTP_USER`, `SMTP_PASS` and `SITE_URL` set, a new account is emailed a link to choose a
+password (3 days), and "Forgot your password?" sends one too (1 hour). Each link works once.
+Without them, the admin gets a temporary password to pass on.
+
+## Talking from the browser
+
+The **Talk** page connects to the voice agent at `TALK_URL` with a pass that works once, within a
+minute. It uses credits like any call. If the agent has a different address from the API, build the
+website with `VITE_TALK_URL` too.

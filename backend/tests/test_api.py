@@ -41,7 +41,7 @@ def test_each_login_only_accepts_its_own_kind(db):
 
 
 def test_every_route_needs_the_right_login(account, admin, agent):
-    open_routes = {"/healthz", "/api/login", "/api/logout"}
+    open_routes = {"/healthz", "/api/login", "/api/logout", "/api/password/forgot", "/api/password/reset"}
     shared = {"/api/me", "/api/password"}
     nobody = Client(main.app)
     seen = 0
@@ -278,7 +278,8 @@ def test_asking_not_to_be_called_sticks(account, agent, add, db):
 def test_agent_gets_names(agent, add):
     add(details={"child_name": "Aarav"})
     names = agent.get("/api/agent/caller", params={"call_id": "x", "phone": "919800000001"}).json()
-    assert names == {"phone": "+919800000001", "parent_name": "Asha", "child_name": "Aarav"}
+    assert (names["agent"], names["phone"], names["earlier"]) == ("school", "+919800000001", "")
+    assert (names["parent_name"], names["child_name"]) == ("Asha", "Aarav")
     assert agent.get("/api/agent/caller", params={"call_id": "x"}).json()["parent_name"] == ""
 
 
