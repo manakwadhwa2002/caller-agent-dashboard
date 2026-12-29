@@ -101,6 +101,11 @@ export function useAction() {
   return { busy, error, setError, run };
 }
 
+/** Whether Plivo still has money. message is empty when nothing is wrong. */
+export type Service = { key: string; name: string; state: "ok" | "low" | "out" | "key" | "unknown" | "off"; left: string; at: string; message: string };
+export type Funds = { services: Service[]; checking: boolean; check: () => Promise<Service[]> };
+export const FundsContext = createContext<Funds>({ services: [], checking: false, check: async () => [] });
+
 /** Which page of a list this is, and how many rows the whole list has. */
 export type Page = { p: number; size: number; total: number };
 /** The last login email: not sent by us (""), on its way, sent, or failed. */

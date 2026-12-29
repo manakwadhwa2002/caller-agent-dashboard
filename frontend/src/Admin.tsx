@@ -1,6 +1,6 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useContext, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, useAction, useLoad, type Agent, type Calling, type Entry, type Kind, type Links, type Mail, type Page, type PhoneNumber, type Account, type Status } from "./api";
+import { api, FundsContext, useAction, type Service, useLoad, type Agent, type Calling, type Entry, type Kind, type Links, type Mail, type Page, type PhoneNumber, type Account, type Status } from "./api";
 import { CALL_STATE, CallFrom, callHours, Confirm, day, Empty, Heat, length, Loading, Notice, num, Pager, plural, WalletRows, when } from "./ui";
 import { SearchBox, useFilters } from "./Client";
 
@@ -385,6 +385,25 @@ export function LinksPage() {
 }
 
 type Change = { id: number; at: string; action: string; account: string; kind: string; credits: number; after: number; note: string; by: string; source: string };
+/** What is left at Plivo. Sarvam has no way to ask, so there is a link. */
+function FundsLine() {
+  const { services, checking, check } = useContext(FundsContext);
+  const { error, run } = useAction();
+  const say = (s: Service) => ({
+    ok: `${s.left} left`, low: `${s.left} left, low`, out: "no money left", key: "refused our login",
+    unknown: "couldn't be checked", off: "not set up on the server",
+  })[s.state];
+  return (
+    <div className="funds">
+      <p>{services.map((s) => <span key={s.key}><b>{s.name}</b> <span className={["ok", "off"].includes(s.state) ? "" : "low"}>{say(s)}</span></span>)}
+        {checking ? <span className="dim">Checking…</span> : services[0] && <span className="dim">Checked {when(services[0].at)}</span>}
+        <span><b>Sarvam</b> <a href="https://indus.sarvam.ai/billing" target="_blank" rel="noopener noreferrer">see its credits on its website</a></span></p>
+      <button disabled={checking} onClick={() => run(check)}>Check now</button>
+      <Notice bad>{error}</Notice>
+    </div>
+  );
+}
+
 type RechargeData = { accounts: { id: number; name: string; balance: number }[]; rows: Change[]; page: Page };
 const WHAT: Record<string, string> = { topup: "Recharge", adjustment: "Correction", call: "Call", closed: "Account deleted" };
 const blank = () => ({ form_id: crypto.randomUUID(), credits: "", note: "" });
@@ -396,6 +415,7 @@ export function Recharge() {
   const [account, setAccount] = useState(f.get("account"));
   const [form, setForm] = useState(blank);
   const [said, setSaid] = useState("");
+  const { check } = useContext(FundsContext);
   const { busy, error: failed, setError, run } = useAction();
   if (!data) return <Loading error={error} retry={reload} />;
   const chosen = data.accounts.find((a) => String(a.id) === account);
@@ -406,7 +426,13 @@ export function Recharge() {
     void run(async () => {
       const { balance } = await api<{ balance: number }>(`/admin/accounts/${chosen!.id}/wallet`, "POST", { ...form, action, credits: Number(form.credits) });
       setForm(blank());
-      setSaid(`${chosen!.name} now has ${plural(balance, "credit")}.`);
+      const done = `${chosen!.name} now has ${plural(balance, "credit")}.`;
+      setSaid(done);
+      // The credits are saved either way. Calls also need money at Plivo.
+      if (action === "add") void check().then((found) => {
+        const empty = found.filter((s) => s.state === "out" || s.state === "key").map((s) => s.name);
+        if (empty.length) setSaid(`${done} But calls won't work until ${empty.join(" and ")} ${empty.length > 1 ? "are" : "is"} fixed. See the top of this page.`);
+      }, () => {});
       if (f.p > 1) f.set({ p: "" }); else await reload(); // the new line is on the first page
     });
   };
@@ -424,6 +450,7 @@ export function Recharge() {
         <div className="row"><button className="primary" disabled={!ready}>{busy ? "Saving…" : "Add"}</button><button type="button" disabled={!ready} onClick={() => save("remove")}>Take back</button></div>
         <Notice bad>{failed}</Notice><Notice>{said}</Notice>
       </form>
+      <FundsLine />
       <section className="card"><div className="head"><h2>Every change</h2></div>
         <div className="filters pad">
           <select aria-label="Kind of change" value={f.get("what")} onChange={(e) => f.set({ what: e.target.value })}>

@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from . import calling, excel, growth_plan, mailer, scoring, security, whatsapp
+from . import calling, excel, funds, growth_plan, mailer, scoring, security, whatsapp
 from .db import (
     BROWSER_RATE,
     CREDIT,
@@ -66,6 +66,7 @@ TALK_URL = os.getenv("TALK_URL") or os.getenv("AGENT_URL", "").replace("http", "
 log = logging.getLogger("dashboard")
 
 engine = make_engine()
+money = funds.Funds()
 mail_queue = ThreadPoolExecutor(2, "mail")  # emails take seconds, so nobody waits for them
 call_settings = calling.Settings.from_env()
 
@@ -1337,6 +1338,21 @@ def recharge(db: DB, user: AdminUser, q: Search = "", what: Search = "", p: Page
         ],
         "page": page,
     }  # fmt: skip
+
+
+def funds_json(fresh: bool) -> list[dict]:
+    return [service | {"at": stamp(service["at"])} for service in money.look(call_settings, fresh)]
+
+
+@admin.get("/funds")
+def see_funds(user: AdminUser):
+    """Whether Plivo still has money. Asks it only when the last answer is old."""
+    return funds_json(fresh=False)
+
+
+@admin.post("/funds")
+def check_funds(user: AdminUser):
+    return funds_json(fresh=True)
 
 
 @admin.post("/accounts/{account_id}/wallet")

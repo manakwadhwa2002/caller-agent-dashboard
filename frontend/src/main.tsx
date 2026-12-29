@@ -1,8 +1,8 @@
-import { StrictMode, useEffect, useState, type FormEvent } from "react";
+import { StrictMode, useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { HashRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { AccountPage, Explore, LinksPage, NewAccount, Overview, Recharge } from "./Admin";
-import { api, KindContext, session, useAction, type User } from "./api";
+import { api, FundsContext, KindContext, session, useAction, type Service, type User } from "./api";
 import { Numbers } from "./Numbers";
 import { Dashboard, Leads, Wallet } from "./Client";
 import { Contacts } from "./Contacts";
@@ -72,6 +72,37 @@ function Password({ user, signIn }: { user: User; signIn: SignIn }) {
   );
 }
 
+const TOP_UP: Record<string, string> = { plivo: "https://cx.plivo.com/" };
+
+/** Warns the admin on every page when Plivo is out of money. */
+function AdminFunds({ children }: { children: ReactNode }) {
+  const [services, setServices] = useState<Service[]>([]);
+  const [checking, setChecking] = useState(true);
+  const ask = useCallback(async (method: "GET" | "POST") => {
+    setChecking(true);
+    try {
+      const found = await api<Service[]>("/admin/funds", method);
+      setServices(found);
+      return found;
+    } finally { setChecking(false); }
+  }, []);
+  useEffect(() => {
+    const look = () => void ask("GET").catch(() => {}); // the page itself says when the server can't be reached
+    look();
+    const timer = setInterval(look, 5 * 60_000);
+    return () => clearInterval(timer);
+  }, [ask]);
+  const check = useCallback(() => ask("POST"), [ask]);
+  return (
+    <FundsContext value={{ services, checking, check }}>
+      {services.filter((s) => s.message).map((s) => (
+        <Notice bad key={s.key}>{s.message} {s.state !== "key" && <a href={TOP_UP[s.key]} target="_blank" rel="noopener noreferrer">Open {s.name}</a>}</Notice>
+      ))}
+      {children}
+    </FundsContext>
+  );
+}
+
 function Shell({ user, signOut }: { user: User; signOut: () => void }) {
   const { pathname } = useLocation();
   const page = pathname.split("/")[1]; // opening a lead keeps the list where it was
@@ -86,7 +117,7 @@ function Shell({ user, signOut }: { user: User; signOut: () => void }) {
         <nav aria-label="Main">{links.map(([to, name]) => <NavLink key={to} to={to} end={to === "/"}>{name}</NavLink>)}</nav>
         <div className="who"><Link to="/password" title="Change password">{user.admin ? "Admin" : user.account}</Link><button className="quiet" onClick={signOut}>Log out</button></div>
       </header>
-      <main className="page"><KindContext value={user.kind}><Outlet /></KindContext></main>
+      <main className="page"><KindContext value={user.kind}>{user.admin && !user.must_change_password ? <AdminFunds><Outlet /></AdminFunds> : <Outlet />}</KindContext></main>
     </>
   );
 }

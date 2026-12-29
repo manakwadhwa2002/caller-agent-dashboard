@@ -50,6 +50,12 @@ Plivo's own record. A balance is always the sum of the wallet history.
 `TYPES` in `backend/app/kinds.py`: school, office and other. A type only groups accounts, and gives the contact form
 until a number is linked. **Explore** counts the accounts of each type.
 
+## Money at Plivo
+
+Accounts' credits are only our own count. Real calls also need money at Plivo, so `app/funds.py` reads its balance when
+an admin opens the dashboard and after every recharge, and warns on every admin page when it is low or empty. Sarvam has
+no API for its balance, so that one isn't checked yet.
+
 ## Lists and emails
 
 Every list comes in pages from `paged()`, which also gives the total. Accounts can be searched and filtered.
