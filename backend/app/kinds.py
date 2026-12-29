@@ -50,7 +50,7 @@ AGENTS = {
     "growth": Kind(
         label="School growth agent",
         about="Talks to schools about admissions, books a meeting and prepares a growth plan.",
-        voice="Shubh",
+        voice="Aarti",
         person="school",
         people="schools",
         name_label="Contact name",

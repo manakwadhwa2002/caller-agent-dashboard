@@ -140,7 +140,14 @@ tr:hover .stretch { text-decoration: underline; }
 td button.quiet { min-height: 32px; margin: -5px -10px -5px 0; }
 .live::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--deep); animation: blink 1.2s infinite alternate; }
 @keyframes blink { to { opacity: .2; } }
-.pager { display: flex; align-items: center; justify-content: center; gap: 18px; color: var(--dim); }
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 18px; color: var(--dim); }
+.pager div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .pager .page-number { min-width: 44px; padding: 0 8px; } .pager i { padding: 0 4px; }
+.pager [aria-current] { background: var(--strong); border-color: var(--strong); color: #fff; }
+.explore { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px; margin: 18px 0 34px; padding: 0; list-style: none; } .explore li { position: relative; margin: 0; }
+.explore p { margin: 6px 0 12px; color: var(--dim); } .explore p b { font: 620 34px/1.2 var(--display); color: var(--strong); }
+.share { height: 8px; margin-bottom: 14px; border-radius: 4px; background: var(--tan); overflow: hidden; } .share i { display: block; height: 100%; border-radius: 4px; background: var(--deep); }
+.explore dd { text-align: right; }
+.mail-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 22px; } .mail-failed .notice { flex: 1 1 320px; margin: 0; } .account dd small { display: block; }
 .filters { display: flex; flex-wrap: wrap; gap: 12px; }
 .filters select { width: auto; } .filters input { flex: 1 1 240px; width: auto; }
 

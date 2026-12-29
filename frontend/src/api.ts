@@ -101,6 +101,10 @@ export function useAction() {
   return { busy, error, setError, run };
 }
 
+/** Which page of a list this is, and how many rows the whole list has. */
+export type Page = { p: number; size: number; total: number };
+/** The last login email: not sent by us (""), on its way, sent, or failed. */
+export type Mail = "" | "sending" | "sent" | "failed";
 export type User = { email: string; admin: boolean; must_change_password: boolean; account: string | null; kind: Kind | null };
 /** The words and contact form for an account, or for one agent. */
 export type Kind = {

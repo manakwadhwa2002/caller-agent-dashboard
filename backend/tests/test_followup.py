@@ -8,10 +8,10 @@ import pytest
 from conftest import Client
 from pypdf import PdfReader
 from reportlab.pdfgen.canvas import Canvas
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app import calling, growth_plan, mailer, main, whatsapp
-from app.db import Contact, Entry, Job, Lead, LoginFailure, Message, PasswordLink, PhoneNumber, Talk, now
+from app.db import Contact, Entry, Job, Lead, LoginFailure, Message, PasswordLink, PhoneNumber, Talk, User, now
 
 FORM = "form-0001"
 
@@ -292,6 +292,46 @@ def test_new_account_gets_an_email(admin, outbox):
     client.post("/api/password/reset", json={"token": token_in(outbox[0]), "new": "a longer one"})
     assert client.login("c@x.test", "a longer one").get("/api/dashboard").status_code == 200
     assert admin.post("/api/admin/accounts/1/password-link").json() == {"email": "a@x.test"}
+
+
+def test_nobody_waits_for_the_login_email(db, admin, outbox, monkeypatch):
+    waiting = []
+    monkeypatch.setattr(main, "mail_queue", type("Later", (), {"submit": lambda self, *work: waiting.append(work)})())
+    made = admin.post("/api/admin/accounts", json={"type": "office", "name": "C", "email": "c@x.test"}).json()
+    url = f"/api/admin/accounts/{made['id']}"
+    state = lambda: admin.get(url).json()["mail"]["state"]  # noqa: E731
+    failed = lambda: [a["name"] for a in admin.get("/api/admin/overview?state=email").json()["accounts"]]  # noqa: E731
+    assert not outbox and state() == "sending" and failed() == []
+
+    # It fails, which shows beside the account until a new one is sent
+    monkeypatch.setattr(mailer, "send", lambda message: False)
+    work, *args = waiting.pop()
+    work(*args)
+    assert state() == "failed" and failed() == ["C"]
+    assert admin.get("/api/admin/overview").json()["mail_failed"] == 1
+    monkeypatch.setattr(mailer, "send", lambda message: True)
+    admin.post(url + "/password-link")
+    admin.post(url + "/password-link")
+    (first, *old), (work, *args) = waiting
+    first(*old)
+    assert state() == "sending"  # an older email says nothing about the newest one
+    work(*args)
+    assert state() == "sent" and failed() == []
+
+    # Stopped halfway, for example by a restart
+    db.execute(
+        update(User).where(User.email == "c@x.test").values(mail_state="sending", mail_at=now() - timedelta(minutes=3))
+    )
+    db.commit()
+    assert state() == "failed" and failed() == ["C"]
+    admin.post(url + "/password")
+    assert state() == "" and failed() == []
+
+
+def test_a_crash_while_sending_counts_as_failed(admin, outbox, monkeypatch):
+    monkeypatch.setattr(mailer, "send", lambda message: 1 / 0)
+    admin.post("/api/admin/accounts/1/password-link")
+    assert admin.get("/api/admin/accounts/1").json()["mail"]["state"] == "failed"
 
 
 def test_password_link_needs_email_set_up(admin):

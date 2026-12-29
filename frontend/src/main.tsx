@@ -1,7 +1,7 @@
 import { StrictMode, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { HashRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
-import { AccountPage, LinksPage, NewAccount, Overview, Recharge } from "./Admin";
+import { AccountPage, Explore, LinksPage, NewAccount, Overview, Recharge } from "./Admin";
 import { api, KindContext, session, useAction, type User } from "./api";
 import { Numbers } from "./Numbers";
 import { Dashboard, Leads, Wallet } from "./Client";
@@ -77,7 +77,7 @@ function Shell({ user, signOut }: { user: User; signOut: () => void }) {
   const page = pathname.split("/")[1]; // opening a lead keeps the list where it was
   useEffect(() => { window.scrollTo(0, 0); }, [page]);
   const links = user.must_change_password ? [] : user.admin
-    ? [["/", "Accounts"], ["/recharge", "Recharge"], ["/links", "Agents and numbers"]]
+    ? [["/", "Accounts"], ["/explore", "Explore"], ["/recharge", "Recharge"], ["/links", "Numbers"]]
     : [["/", "Home"], ["/leads", "Leads"], ["/contacts", "Contacts"], ["/talk", "Talk"], ["/numbers", "Numbers"], ["/wallet", "Wallet"]];
   return (
     <>
@@ -129,6 +129,7 @@ function App() {
         <Route path="/admin" element={<Navigate to="/" replace />} />
         {user.must_change_password ? <Route path="*" element={<Navigate to="/password" replace />} /> : user.admin ? <>
           <Route path="/" element={<Overview />} />
+          <Route path="/explore" element={<Explore />} />
           <Route path="/recharge" element={<Recharge />} />
           <Route path="/links" element={<LinksPage />} />
           <Route path="/accounts/new" element={<NewAccount />} />

@@ -1,16 +1,31 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, useAction, useLoad, type Agent, type Calling, type Entry, type Kind, type Links, type PhoneNumber, type Account, type Status } from "./api";
+import { api, useAction, useLoad, type Agent, type Calling, type Entry, type Kind, type Links, type Mail, type Page, type PhoneNumber, type Account, type Status } from "./api";
 import { CALL_STATE, CallFrom, callHours, Confirm, day, Empty, Heat, length, Loading, Notice, num, Pager, plural, WalletRows, when } from "./ui";
+import { SearchBox, useFilters } from "./Client";
 
-type Row = Account & { balance: number; used: number; calls: number; hot: number; last: string | null };
-type Over = { accounts: Row[]; added: number; used: number; held: number; live: number; waiting: number; calls_on: boolean };
+/** The words for each type of account. */
+const TYPES = [
+  { key: "school", label: "School", name: "School name", example: "Green Valley Public School", contact: "Principal or contact person", phone: "School phone" },
+  { key: "office", label: "Office", name: "Office name", example: "Sharma & Co., Sector 17", contact: "Manager or contact person", phone: "Office phone" },
+  { key: "general", label: "Other", name: "Business or person's name", example: "City Fitness Club", contact: "Contact person", phone: "Phone" },
+];
+
+type Row = Account & { balance: number; used: number; calls: number; hot: number; last: string | null; mail: Mail };
+type Over = {
+  accounts: Row[]; page: Page; types: Record<string, number>; mail_failed: number;
+  added: number; used: number; held: number; live: number; waiting: number; calls_on: boolean;
+};
+const STATES: Record<string, string> = {
+  calling: "Can make calls", low: "Below 10 credits", no_number: "No phone number", email: "Login email failed", disabled: "Disabled",
+};
 
 export function Overview() {
-  const { data, error, reload } = useLoad<Over>("/admin/overview", () => 30_000);
-  const [type, setType] = useState("");
+  const f = useFilters();
+  const { data, error, reload, stale } = useLoad<Over>(`/admin/overview?${f.query}`, (d) => (d.accounts.some((a) => a.mail === "sending") ? 3_000 : 30_000));
   if (!data) return <Loading error={error} retry={reload} />;
-  const shown = data.accounts.filter((a) => !type || a.type === type);
+  const all = Object.values(data.types).reduce((a, b) => a + b, 0);
+  const filtered = !!(f.get("type") || f.get("state") || f.get("q"));
   const stats: [string, string][] = [
     ["Credits added this month", num(data.added)], ["Credits used this month", num(data.used)],
     ["Credits in all wallets", num(data.held)], ["Calls now", data.waiting ? `${num(data.live)}, ${num(data.waiting)} in line` : num(data.live)],
@@ -19,18 +34,26 @@ export function Overview() {
     <>
       <div className="title"><h1>Accounts</h1><Link className="button primary" to="/accounts/new">Add account</Link></div>
       {!data.calls_on && <Notice>Outgoing calls are switched off on the server, so nobody can call yet.</Notice>}
+      {data.mail_failed > 0 && f.get("state") !== "email" && <Notice bad>{plural(data.mail_failed, "login email")} couldn't be sent. <Link to="/?state=email">Show {data.mail_failed === 1 ? "the account" : "these accounts"}</Link></Notice>}
       <dl className="stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      {data.accounts.length > 0 && <div className="tabs" role="group" aria-label="Type of account">
-        <button aria-pressed={!type} onClick={() => setType("")}>All ({num(data.accounts.length)})</button>
-        {TYPES.map((t) => [t.label, data.accounts.filter((a) => a.type === t.label).length] as const).filter(([, n]) => n > 0)
-          .map(([label, n]) => <button key={label} aria-pressed={type === label} onClick={() => setType(label)}>{label} ({num(n)})</button>)}
-      </div>}
-      {!data.accounts.length ? <Empty title="No accounts yet"><p>Add a school or office to give it a login, a phone number and credits.</p></Empty> : (
-        <table>
+      {!all ? <Empty title="No accounts yet"><p>Add a school or office to give it a login, a phone number and credits.</p></Empty> : <>
+        <div className="filters">
+          <div className="tabs" role="group" aria-label="Type of account">
+            <button aria-pressed={!f.get("type")} onClick={() => f.set({ type: "" })}>All ({num(all)})</button>
+            {TYPES.map((t) => <button key={t.key} aria-pressed={f.get("type") === t.key} onClick={() => f.set({ type: t.key })}>{t.label} ({num(data.types[t.key] ?? 0)})</button>)}
+          </div>
+          <select aria-label="Show only" value={f.get("state")} onChange={(e) => f.set({ state: e.target.value })}>
+            <option value="">Any status</option>{Object.entries(STATES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+          <SearchBox label="Search name, email or phone" value={f.get("q")} onSearch={(q) => f.set({ q })} />
+        </div>
+        {!data.accounts.length ? <Empty title="No accounts match"><p>Try another word, type or status.</p>{filtered && <button onClick={() => f.set({ type: "", state: "", q: "" })}>Clear filters</button>}</Empty> : (
+        <table className={stale ? "stale" : ""}>
           <thead><tr><th>Account</th><th>Type</th><th>Phone numbers and agents</th><th className="n">Credits left</th><th className="n">Used this month</th><th className="n">Calls</th><th className="n">Hot leads</th><th>Last call</th><th>Calling</th></tr></thead>
-          <tbody>{shown.map((s) => (
+          <tbody>{data.accounts.map((s) => (
             <tr key={s.id}>
-              <td data-label="Account"><Link className="strong stretch" to={`/accounts/${s.id}`}>{s.name}</Link><small>{s.contact_name}</small></td>
+              <td data-label="Account"><Link className="strong stretch" to={`/accounts/${s.id}`}>{s.name}</Link><small>{s.contact_name}</small>
+                {s.mail === "failed" && <small className="low">Login email failed</small>}{s.mail === "sending" && <small>Sending login email…</small>}</td>
               <td data-label="Type">{s.type}</td>
               <td data-label="Phone numbers">{s.numbers.length ? s.numbers.map((n) => <div key={n.id} className="linked">{n.phone}<small>{n.label}</small></div>) : <span className="dim">None yet</span>}</td>
               <td data-label="Credits left" className="n strong">{num(s.balance)}{s.balance < 10 && <small className="low">{s.balance < 5 ? "Too low to call" : "Low"}</small>}</td>
@@ -41,18 +64,70 @@ export function Overview() {
               <td data-label="Calling">{!s.active ? "Disabled" : s.can_call ? "On" : "Off"}</td>
             </tr>
           ))}</tbody>
-        </table>
-      )}
+        </table>)}
+        <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />
+      </>}
     </>
   );
 }
 
-/** The words for each type of account. */
-const TYPES = [
-  { key: "school", label: "School", name: "School name", example: "Green Valley Public School", contact: "Principal or contact person", phone: "School phone" },
-  { key: "office", label: "Office", name: "Office name", example: "Sharma & Co., Sector 17", contact: "Manager or contact person", phone: "Office phone" },
-  { key: "general", label: "Other", name: "Business or person's name", example: "City Fitness Club", contact: "Contact person", phone: "Phone" },
-];
+type Breakdown = {
+  types: { key: string; label: string; accounts: number; calling: number; disabled: number; held: number; used: number; calls: number }[];
+  needs: Record<string, number>;
+};
+
+/** How many accounts of each type there are, and which ones need something. */
+export function Explore() {
+  const { data, error, reload } = useLoad<Breakdown>("/admin/explore", () => 30_000);
+  if (!data) return <Loading error={error} retry={reload} />;
+  const all = data.types.reduce((sum, t) => sum + t.accounts, 0);
+  return (
+    <>
+      <div className="title"><h1>Explore</h1></div>
+      <p className="lede">{plural(all, "account")} by type. Open a type to see its accounts.</p>
+      <ul className="explore">{data.types.map((t) => {
+        const share = all ? Math.round((100 * t.accounts) / all) : 0;
+        return (
+          <li key={t.key} className="panel">
+            <h2><Link className="stretch" to={`/?type=${t.key}`}>{t.label}</Link></h2>
+            <p><b>{num(t.accounts)}</b> {t.accounts === 1 ? "account" : "accounts"}, {share}% of all</p>
+            <div className="share" aria-hidden="true"><i style={{ width: `${share}%` }} /></div>
+            <dl>
+              <div><dt>Can make calls</dt><dd>{num(t.calling)}</dd></div><div><dt>Disabled</dt><dd>{num(t.disabled)}</dd></div>
+              <div><dt>Calls so far</dt><dd>{num(t.calls)}</dd></div><div><dt>Credits used this month</dt><dd>{num(t.used)}</dd></div>
+              <div><dt>Credits left</dt><dd>{num(t.held)}</dd></div>
+            </dl>
+          </li>
+        );
+      })}</ul>
+      <h2>Accounts to look at</h2>
+      <ul className="tiles">{["email", "low", "no_number", "disabled"].map((key) => (
+        <li key={key} className={key === "email" && data.needs[key] ? "hot" : ""}><Link to={`/?state=${key}`}><span>{STATES[key]}</span><b>{num(data.needs[key])}</b></Link></li>
+      ))}</ul>
+    </>
+  );
+}
+
+/** How the last login email went, with a way to send it again. */
+function LoginEmail({ id, email, mail, resent, here = false }: { here?: boolean; id: number; email: string; mail: { state: Mail; at: string | null }; resent: () => Promise<unknown> }) {
+  const { busy, error, run } = useAction();
+  if (mail.state === "sending") return <Notice>Sending the login email to {email}…</Notice>;
+  if (mail.state !== "failed") return null;
+  return (
+    <div className="mail-failed">
+      <Notice bad>The login email to {email} couldn't be sent. Send it again, or {here ? "press Temporary password below" : "open the account and press Temporary password"}, and share it yourself.</Notice>
+      <button disabled={busy} onClick={() => run(async () => { await api(`/admin/accounts/${id}/password-link`, "POST"); await resent(); })}>{busy ? "Sending…" : "Send again"}</button>
+      <Notice bad>{error}</Notice>
+    </div>
+  );
+}
+
+/** Follows a new account's login email until it is sent. */
+function FirstEmail({ id, email }: { id: number; email: string }) {
+  const { data, reload } = useLoad<Detail>(`/admin/accounts/${id}`, (d) => (d.mail.state === "sending" ? 1_500 : undefined));
+  if (data?.mail.state === "sent") return <Notice>Login email sent to {email}. It has a link to choose a password, which works for 3 days.</Notice>;
+  return <LoginEmail id={id} email={email} mail={data?.mail ?? { state: "sending", at: null }} resent={reload} />;
+}
 
 type Login = { id: number; name?: string; email: string; password: string };
 
@@ -62,7 +137,7 @@ function NewLogin({ login }: { login: Login }) {
   return (
     <div className="narrow">
       <h1>{login.name ? `${login.name} is added` : "New password ready"}</h1>
-      {!login.password ? <p className="lede">We emailed {login.email} a link to choose a password. It works for 3 days. If it doesn't arrive, check the spam folder.</p> : <>
+      {!login.password ? <FirstEmail id={login.id} email={login.email} /> : <>
         <p className="lede">Share this login. The password is shown only once, and has to be changed at the first login.</p>
         <dl className="panel"><div><dt>Email</dt><dd>{login.email}</dd></div><div><dt>Password</dt><dd className="mono">{login.password}</dd></div></dl>
         <div className="row"><button className={login.name ? "" : "primary"} onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false))}>{copied ? "Copied" : "Copy login"}</button></div>
@@ -107,7 +182,7 @@ export function NewAccount() {
 type Job = { id: number; name: string; phone: string; status: string; detail: string; at: string; seconds: number };
 type Detail = Account & {
   email: string; balance: number; counts: Record<Status, number>; contacts: number; fresh: number;
-  calling: Calling & { server_on: boolean }; used: number; entries: { rows: Entry[]; more: boolean }; jobs: Job[];
+  calling: Calling & { server_on: boolean }; used: number; entries: { rows: Entry[]; page: Page }; mail: { state: Mail; at: string | null }; jobs: Job[];
   kind: Kind; free: PhoneNumber[]; agents: Agent[];
 };
 
@@ -115,7 +190,7 @@ export function AccountPage() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const p = Number(params.get("p")) || 1;
-  const { data: s, error, reload } = useLoad<Detail>(`/admin/accounts/${id}?p=${p}`, (d) => (d.jobs.some((j) => ["queued", "calling"].includes(j.status)) ? 5_000 : undefined));
+  const { data: s, error, reload } = useLoad<Detail>(`/admin/accounts/${id}?p=${p}`, (d) => (d.mail.state === "sending" ? 1_500 : d.jobs.some((j) => ["queued", "calling"].includes(j.status)) ? 5_000 : undefined));
   const [login, setLogin] = useState<Login | null>(null);
   const [ask, setAsk] = useState<"password" | "link" | "call" | "pause" | "delete" | null>(null);
   const [said, setSaid] = useState("");
@@ -140,8 +215,8 @@ export function AccountPage() {
       return;
     }
     if (ask === "link") {
-      const { email } = await api<{ email: string }>(`/admin/accounts/${s.id}/password-link`, "POST");
-      setSaid(`Link sent to ${email}.`); setAsk(null);
+      await api(`/admin/accounts/${s.id}/password-link`, "POST");
+      setAsk(null); await reload();
     } else if (ask === "password") setLogin(await api<Login>(`/admin/accounts/${s.id}/password`, "POST"));
     else {
       const { queued } = await api<{ queued: number }>(`/admin/accounts/${s.id}/calls`, "POST", { number: from });
@@ -156,12 +231,13 @@ export function AccountPage() {
       <div className="card mint balance"><span>Credits in the wallet</span><b>{num(s.balance)}</b><small>{num(s.used)} used on calls this month. 1 credit is ₹1, and a phone minute uses {num(s.calling.rate)}.</small></div>
       {!ask && <Notice bad>{failed}</Notice>}
       <Notice>{said}</Notice>
+      <LoginEmail here id={s.id} email={s.email} mail={s.mail} resent={reload} />
       <Setup account={s} />
       <NumbersCard account={s} done={reload} />
       <section className="panel account">
           <h2>Account</h2>
           <dl><div><dt>Type</dt><dd>{s.type}</dd></div>
-            <div><dt>Login</dt><dd>{s.email}</dd></div>
+            <div><dt>Login</dt><dd>{s.email}{s.mail.state === "sent" && <small>Email with a password link sent {when(s.mail.at)}</small>}</dd></div>
             <div><dt>{words.contact}</dt><dd>{s.contact_name || "–"}</dd></div>
             <div><dt>{words.phone}</dt><dd>{s.phone || "–"}</dd></div>
             <div><dt>Since</dt><dd>{day(s.since)}</dd></div>
@@ -184,7 +260,7 @@ export function AccountPage() {
         )}
       </section>
       <section className="card"><div className="head"><h2>Wallet history</h2></div><WalletRows rows={s.entries.rows} admin /></section>
-      <Pager p={p} more={s.entries.more} go={(n) => setParams(n > 1 ? { p: String(n) } : {})} />
+      <Pager page={s.entries.page} go={(n) => setParams(n > 1 ? { p: String(n) } : {})} />
       <Confirm open={!!ask} title={ask ? titles[ask][0] : ""} action={ask ? titles[ask][1] : ""} busy={busy} error={failed} onYes={yes} onNo={() => { setAsk(null); setError(""); }}>
         {ask === "link" && <p>{s.email} gets a link to choose a new password. Their current one works until they use it.</p>}
         {ask === "password" && <p>{s.email} is logged out everywhere and gets a new temporary password.</p>}
@@ -309,16 +385,15 @@ export function LinksPage() {
 }
 
 type Change = { id: number; at: string; action: string; account: string; kind: string; credits: number; after: number; note: string; by: string; source: string };
-type RechargeData = { accounts: { id: number; name: string; balance: number }[]; rows: Change[]; more: boolean };
+type RechargeData = { accounts: { id: number; name: string; balance: number }[]; rows: Change[]; page: Page };
 const WHAT: Record<string, string> = { topup: "Recharge", adjustment: "Correction", call: "Call", closed: "Account deleted" };
 const blank = () => ({ form_id: crypto.randomUUID(), credits: "", note: "" });
 
 /** Add credits to any account, and see every change ever made to a wallet. */
 export function Recharge() {
-  const [params, setParams] = useSearchParams();
-  const p = Number(params.get("p")) || 1;
-  const { data, error, reload } = useLoad<RechargeData>(`/admin/recharge?p=${p}`, () => 30_000);
-  const [account, setAccount] = useState(params.get("account") ?? "");
+  const f = useFilters();
+  const { data, error, reload, stale } = useLoad<RechargeData>(`/admin/recharge?${f.query}`, () => 30_000);
+  const [account, setAccount] = useState(f.get("account"));
   const [form, setForm] = useState(blank);
   const [said, setSaid] = useState("");
   const { busy, error: failed, setError, run } = useAction();
@@ -332,7 +407,7 @@ export function Recharge() {
       const { balance } = await api<{ balance: number }>(`/admin/accounts/${chosen!.id}/wallet`, "POST", { ...form, action, credits: Number(form.credits) });
       setForm(blank());
       setSaid(`${chosen!.name} now has ${plural(balance, "credit")}.`);
-      await reload();
+      if (f.p > 1) f.set({ p: "" }); else await reload(); // the new line is on the first page
     });
   };
   const ready = !busy && !!chosen && Number(form.credits) > 0;
@@ -350,8 +425,14 @@ export function Recharge() {
         <Notice bad>{failed}</Notice><Notice>{said}</Notice>
       </form>
       <section className="card"><div className="head"><h2>Every change</h2></div>
-        {!data.rows.length ? <p className="dim pad">Recharges and call deductions are listed here.</p> : (
-          <table><thead><tr><th>Date</th><th>Account</th><th>What</th><th>Details</th><th>By</th><th className="n">Credits</th><th className="n">Balance after</th></tr></thead>
+        <div className="filters pad">
+          <select aria-label="Kind of change" value={f.get("what")} onChange={(e) => f.set({ what: e.target.value })}>
+            <option value="">All changes</option><option value="topup">Recharges</option><option value="call">Calls</option><option value="adjustment">Corrections</option><option value="closed">Deleted accounts</option>
+          </select>
+          <SearchBox label="Search account, details or who did it" value={f.get("q")} onSearch={(q) => f.set({ q })} />
+        </div>
+        {!data.rows.length ? <p className="dim pad">{f.get("q") || f.get("what") ? "No changes match." : "Recharges and call deductions are listed here."}</p> : (
+          <table className={stale ? "stale" : ""}><thead><tr><th>Date</th><th>Account</th><th>What</th><th>Details</th><th>By</th><th className="n">Credits</th><th className="n">Balance after</th></tr></thead>
             <tbody>{data.rows.map((c) => <tr key={c.id}>
               <td data-label="Date">{when(c.at)}</td><td data-label="Account" className="strong">{c.account}</td>
               <td data-label="What">{WHAT[c.kind] ?? c.kind}{(c.action === "UPDATE" || c.action === "DELETE") && <small>{c.action === "DELETE" ? "Entry deleted" : "Entry edited"}</small>}</td>
@@ -361,7 +442,7 @@ export function Recharge() {
               <td data-label="Balance after" className="n">{num(c.after)}</td></tr>)}</tbody></table>
         )}
       </section>
-      <Pager p={p} more={data.more} go={(n) => setParams(n > 1 ? { p: String(n) } : {})} />
+      <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />
     </>
   );
 }

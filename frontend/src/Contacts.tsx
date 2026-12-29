@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, download, useAction, useKind, useLoad, type Calling, type Contact } from "./api";
+import { api, download, useAction, useKind, useLoad, type Calling, type Contact, type Page } from "./api";
 import { SearchBox, useFilters } from "./Client";
 import { CALL_STATE, callHours, Confirm, Empty, Loading, Notice, num, Pager, plural, when, CallFrom } from "./ui";
 
 type UploadRow = { id: number; at: string; filename: string; added: number; updated: number; skipped: number };
 type Data = {
-  rows: Contact[]; more: boolean; states: Record<string, number>; fresh: number; balance: number;
+  rows: Contact[]; page: Page; states: Record<string, number>; fresh: number; balance: number;
   calling: Calling; uploads: UploadRow[];
 };
 type UploadResult = { added: number; updated: number; skipped: { row: number; why: string }[] };
@@ -200,7 +200,7 @@ export function Contacts() {
           </tbody>
         </table>
       )}
-      <Pager p={f.p} more={data.more} go={(p) => f.set({ p: String(p) })} />
+      <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />
       {data.uploads.length > 0 && (
         <section className="uploads"><div className="head"><h2>Recent uploads</h2></div>
           <ul>{data.uploads.map((u) => <li key={u.id}><b>{u.filename}</b><span>{when(u.at)}</span><span>{num(u.added)} added, {num(u.updated)} updated, {num(u.skipped)} skipped</span><button className="quiet" onClick={() => setAsk({ undo: u })}>Undo</button></li>)}</ul>

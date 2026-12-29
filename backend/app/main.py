@@ -14,12 +14,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import AwareDatetime, BaseModel, Field
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -55,7 +55,8 @@ AGENT_TOKEN = os.getenv("AGENT_TOKEN", "")
 # Websites allowed to use this API, separated by commas.
 SITES = [s.strip().rstrip("/") for s in os.getenv("SITES", "http://localhost:5180").split(",") if s.strip()]
 IST = timezone(timedelta(hours=5, minutes=30))
-PAGE = 50
+PAGE, SHORT_PAGE, ACCOUNTS_PAGE = 50, 10, 20
+MAIL_WAIT = timedelta(minutes=2)  # an email still "sending" after this has failed
 MAX_TALK_SECONDS = 300
 NOT_CALLABLE = ("do_not_contact", "wrong_number")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -65,6 +66,7 @@ TALK_URL = os.getenv("TALK_URL") or os.getenv("AGENT_URL", "").replace("http", "
 log = logging.getLogger("dashboard")
 
 engine = make_engine()
+mail_queue = ThreadPoolExecutor(2, "mail")  # emails take seconds, so nobody waits for them
 call_settings = calling.Settings.from_env()
 
 
@@ -291,7 +293,7 @@ class ForgotPassword(BaseModel):
 
 
 @app.post("/api/password/forgot")
-def forgot_password(db: DB, form: ForgotPassword, later: BackgroundTasks):
+def forgot_password(db: DB, form: ForgotPassword):
     """Emails a link. The answer is the same whether or not the email has a login."""
     if not mailer.ready():
         raise HTTPException(503, "Reset emails aren't set up yet. Ask your account manager for a new password.")
@@ -302,8 +304,7 @@ def forgot_password(db: DB, form: ForgotPassword, later: BackgroundTasks):
     security.note_failure(db, key)
     user = db.scalar(select(User).where(User.email == email))
     if user and (not user.account or user.account.active):
-        token = security.password_link(db, user, hours=1)
-        later.add_task(mailer.send, mailer.password_email(user.email, token, new=False))
+        email_link(db, user, new=False)
     db.commit()
     return {}
 
@@ -476,9 +477,12 @@ def lead_query(account_id: int, status: str, q: str, days: int):
     return query
 
 
-def paged(db: Session, query, number: int):
-    rows = db.scalars(query.limit(PAGE + 1).offset((number - 1) * PAGE)).all()
-    return rows[:PAGE], len(rows) > PAGE
+def paged(db: Session, query, number: int, size: int = PAGE):
+    """One page of rows, and where it is among them all. Past the end gives the last page."""
+    total = count(db, query.order_by(None))
+    number = min(number, max(1, -(-total // size)))
+    rows = db.scalars(query.limit(size).offset((number - 1) * size)).all()
+    return rows, {"p": number, "size": size, "total": total}
 
 
 Search = Annotated[str, Query(max_length=80)]
@@ -488,11 +492,11 @@ PageNumber = Annotated[int, Query(ge=1, le=10_000)]
 
 @account.get("/leads")
 def list_leads(db: DB, user: AccountUser, status: Search = "", q: Search = "", days: Days = 0, p: PageNumber = 1):
-    rows, more = paged(db, lead_query(user.account_id, status, q, days), p)
+    rows, page = paged(db, lead_query(user.account_id, status, q, days), p)
     messaged = select(Message.lead_id).where(Message.lead_id.in_([lead.id for lead in rows]), Message.status == "sent")
     messaged = set(db.scalars(messaged))
     return {
-        "rows": [lead_json(lead) | {"messaged": lead.id in messaged} for lead in rows], "more": more,
+        "rows": [lead_json(lead) | {"messaged": lead.id in messaged} for lead in rows], "page": page,
         "follow_up": {
             "calling": calling_json(db, user.account), "balance": credits(balance(db, user.account_id)),
             "whatsapp": whatsapp.ready("details"), "plans": whatsapp.ready("plan"),
@@ -832,11 +836,11 @@ def list_contacts(db: DB, user: AccountUser, state: Search = "", q: Search = "",
         query = query.where(Contact.call_state == "")
     elif state in CALL_STATES:
         query = query.where(Contact.call_state == state)
-    rows, more = paged(db, query, p)
+    rows, page = paged(db, query, p)
     states = select(Contact.call_state, func.count()).where(mine).group_by(Contact.call_state)
     uploads = select(Upload).where(Upload.account_id == user.account_id).order_by(Upload.id.desc())
     return {
-        "rows": [contact_json(c) for c in rows], "more": more,
+        "rows": [contact_json(c) for c in rows], "page": page,
         "states": {state or "new": n for state, n in db.execute(states)},
         "fresh": count(db, fresh_contacts(user.account_id)),
         "balance": credits(balance(db, user.account_id)),
@@ -1033,7 +1037,7 @@ def cancel_calls(db: DB, user: AccountUser):
 
 def entries(db: Session, account_id: int, number: int, admin: bool = False) -> dict:
     query = select(Entry).where(Entry.account_id == account_id).order_by(Entry.id.desc())
-    rows, more = paged(db, query, number)
+    rows, page = paged(db, query, number, SHORT_PAGE)
     return {
         "rows": [
             {"id": e.id, "at": stamp(e.created_at), "kind": e.kind, "credits": credits(e.units),
@@ -1041,7 +1045,7 @@ def entries(db: Session, account_id: int, number: int, admin: bool = False) -> d
             | ({"by": e.created_by} if admin else {})
             for e in rows
         ],
-        "more": more,
+        "page": page,
     }  # fmt: skip
 
 
@@ -1082,8 +1086,69 @@ def account_json(row: Account, numbers: list[PhoneNumber]) -> dict:
     }  # fmt: skip
 
 
+def account_states() -> dict:
+    """What the accounts can be narrowed to, besides their type."""
+    units = select(func.coalesce(func.sum(Entry.units), 0)).where(Entry.account_id == Account.id).scalar_subquery()
+    has_number = select(PhoneNumber.id).where(PhoneNumber.account_id == Account.id).exists()
+    return {
+        "email": select(User.id).where(User.account_id == Account.id, mail_failed()).exists(),
+        "low": units < ONE_AT_A_TIME,
+        "no_number": ~has_number,
+        "disabled": ~Account.active,
+        "calling": and_(Account.active, Account.can_call),
+    }
+
+
+def account_query(kind: str, state: str, q: str):
+    query = select(Account).order_by(func.lower(Account.name), Account.id)
+    if kind in TYPES:
+        query = query.where(Account.kind == kind)
+    if state in (states := account_states()):
+        query = query.where(states[state])
+    if q := q.strip():
+        has = lambda field, text: field.ilike(like(text), escape="\\")  # noqa: E731
+        phone = "".join(q.split())
+        login = select(User.id).where(User.account_id == Account.id, has(User.email, q))
+        number = select(PhoneNumber.id).where(PhoneNumber.account_id == Account.id, has(PhoneNumber.phone, phone))
+        found = (has(Account.name, q), has(Account.contact_name, q), has(func.replace(Account.phone, " ", ""), phone))
+        query = query.where(or_(*found, login.exists(), number.exists()))
+    return query
+
+
+@admin.get("/explore")
+def explore(db: DB, user: AdminUser):
+    """How many accounts of each type there are, and what they use."""
+    total = lambda condition: func.sum(case((condition, 1), else_=0))  # noqa: E731
+    states = account_states()
+    kinds = select(Account.kind, func.count(), total(states["calling"]), total(~Account.active)).group_by(Account.kind)
+    kinds = {row[0]: row[1:] for row in db.execute(kinds)}
+    per_kind = lambda what, table: dict(  # noqa: E731
+        db.execute(select(Account.kind, what).join(table, table.account_id == Account.id).group_by(Account.kind)).all()
+    )
+    held, calls = per_kind(func.sum(Entry.units), Entry), per_kind(func.count(), Lead)
+    spent = case((and_(Entry.kind == "call", Entry.created_at >= month_start()), -Entry.units), else_=0)
+    used = per_kind(func.sum(spent), Entry)
+    types = []
+    for key, label in TYPES.items():
+        accounts, can_call, disabled = kinds.get(key, (0, 0, 0))
+        types.append(
+            {"key": key, "label": label, "accounts": accounts, "calling": int(can_call), "disabled": int(disabled),
+             "held": credits(int(held.get(key) or 0)), "used": credits(int(used.get(key) or 0)),
+             "calls": calls.get(key, 0)}
+        )  # fmt: skip
+    needs = {key: count(db, select(Account.id).where(states[key])) for key in ("email", "low", "no_number", "disabled")}
+    return {"types": types, "needs": needs}
+
+
 @admin.get("/overview")
-def overview(db: DB, user: AdminUser):
+def overview(
+    db: DB, user: AdminUser, kind: Annotated[str, Query(alias="type")] = "", state: Search = "", q: Search = "",
+    p: PageNumber = 1,
+):  # fmt: skip
+    found, page = paged(db, account_query(kind, state, q), p, ACCOUNTS_PAGE)
+    ids = [row.id for row in found]
+    logins = {login.account_id: login for login in db.scalars(select(User).where(User.account_id.in_(ids)))}
+    types = dict(db.execute(select(Account.kind, func.count()).group_by(Account.kind)).all())
     per_account = select(Entry.account_id, func.sum(Entry.units)).group_by(Entry.account_id)
     wallets = dict(db.execute(per_account).all())
     calls = {
@@ -1094,7 +1159,9 @@ def overview(db: DB, user: AdminUser):
                 func.count().label("calls"),
                 func.sum(case((Lead.status == "hot", 1), else_=0)).label("hot"),
                 func.max(Lead.ended_at).label("last"),
-            ).group_by(Lead.account_id)
+            )
+            .where(Lead.account_id.in_(ids))
+            .group_by(Lead.account_id)
         )
     }
     used = used_this_month(db)
@@ -1104,10 +1171,10 @@ def overview(db: DB, user: AdminUser):
         db.execute(select(Job.status, func.count()).where(Job.status.in_(calling.OPEN)).group_by(Job.status)).all()
     )
     linked = defaultdict(list)
-    for number in db.scalars(select(PhoneNumber).order_by(PhoneNumber.id)):
+    for number in db.scalars(select(PhoneNumber).where(PhoneNumber.account_id.in_(ids)).order_by(PhoneNumber.id)):
         linked[number.account_id].append(number)
     rows = []
-    for row in db.scalars(select(Account).order_by(Account.name)):
+    for row in found:
         seen = calls.get(row.id)
         rows.append(
             account_json(row, linked[row.id])
@@ -1117,10 +1184,13 @@ def overview(db: DB, user: AdminUser):
                 "calls": seen.calls if seen else 0,
                 "hot": int(seen.hot) if seen else 0,
                 "last": stamp(seen.last) if seen else None,
+                "mail": mail_json(logins[row.id])["state"],
             }
         )
     return {
-        "accounts": rows, "added": credits(int(db.scalar(added))), "used": credits(sum(used.values())),
+        "accounts": rows, "page": page, "types": types,
+        "mail_failed": count(db, select(Account.id).where(account_states()["email"])),
+        "added": credits(int(db.scalar(added))), "used": credits(sum(used.values())),
         "held": credits(sum(int(v) for v in wallets.values())),
         "live": jobs.get("calling", 0), "waiting": jobs.get("queued", 0),
         "calls_on": call_settings.enabled,
@@ -1162,17 +1232,42 @@ def create_account(db: DB, user: AdminUser, form: NewAccount):
                  account_id=row.id)  # fmt: skip
     db.add(login)
     db.commit()
-    if email_link(db, login, new=True):
-        return {"id": row.id, "email": email, "password": ""}
-    return {"id": row.id, "email": email, "password": password}
-
-
-def email_link(db: Session, login: User, new: bool) -> bool:
     if not mailer.ready():
-        return False
+        return {"id": row.id, "email": email, "password": password}
+    email_link(db, login, new=True)
+    return {"id": row.id, "email": email, "password": ""}
+
+
+def email_link(db: Session, login: User, new: bool):
+    """Emails a link to choose a password, in the background. Its result goes to login.mail_state."""
     token = security.password_link(db, login, hours=72 if new else 1)
+    login.mail_state = "sending"
+    login.mail_at = datetime.now(timezone.utc).replace(tzinfo=None)  # exact, as it tells two emails apart
     db.commit()
-    return mailer.send(mailer.password_email(login.email, token, new))
+    mail_queue.submit(deliver, login.id, login.mail_at, login.email, token, new)
+
+
+def deliver(user_id: int, started: datetime, email: str, token: str, new: bool):
+    try:
+        sent = mailer.send(mailer.password_email(email, token, new))
+    except Exception:
+        log.exception("Login email for user %s failed", user_id)
+        sent = False
+    with Session(engine) as db:
+        same = (User.id == user_id, User.mail_at == started)  # not when a newer email was started since
+        db.execute(update(User).where(*same).values(mail_state="sent" if sent else "failed"))
+        db.commit()
+
+
+def mail_failed():
+    """The server may have stopped in the middle of sending."""
+    stuck = and_(User.mail_state == "sending", User.mail_at < now() - MAIL_WAIT)
+    return or_(User.mail_state == "failed", stuck)
+
+
+def mail_json(login: User) -> dict:
+    stuck = login.mail_state == "sending" and login.mail_at < now() - MAIL_WAIT
+    return {"state": "failed" if stuck else login.mail_state, "at": stamp(login.mail_at)}
 
 
 def find_account(db: Session, account_id: int, lock: bool = False) -> Account:
@@ -1185,6 +1280,7 @@ def find_account(db: Session, account_id: int, lock: bool = False) -> Account:
 @admin.get("/accounts/{account_id}")
 def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
     row = find_account(db, account_id)
+    login = db.scalar(select(User).where(User.account_id == row.id))
     jobs = select(Job).where(Job.account_id == row.id).options(selectinload(Job.contact))
     numbers = numbers_of(db, row.id)
     free = select(PhoneNumber).where(PhoneNumber.account_id.is_(None)).order_by(PhoneNumber.id)
@@ -1192,7 +1288,7 @@ def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
         "kind": kind_words(account_kind(db, row)),
         "free": [number_json(number) for number in db.scalars(free)],
         "agents": [agent_json(key) for key in AGENTS],
-        "email": db.scalar(select(User.email).where(User.account_id == row.id)),
+        "email": login.email, "mail": mail_json(login),
         "balance": credits(balance(db, row.id)),
         "counts": status_counts(db, row.id),
         "contacts": count(db, select(Contact.id).where(Contact.account_id == row.id)),
@@ -1217,11 +1313,17 @@ class WalletChange(BaseModel):
 
 
 @admin.get("/recharge")
-def recharge(db: DB, user: AdminUser, p: PageNumber = 1):
+def recharge(db: DB, user: AdminUser, q: Search = "", what: Search = "", p: PageNumber = 1):
     """Who can be recharged, and every change ever made to any wallet."""
     left = select(Entry.account_id, func.sum(Entry.units)).group_by(Entry.account_id)
     left = {account_id: int(units) for account_id, units in db.execute(left)}
-    rows, more = paged(db, select(WalletAudit).order_by(WalletAudit.id.desc()), p)
+    changes = select(WalletAudit).order_by(WalletAudit.id.desc())
+    if what:
+        changes = changes.where(WalletAudit.kind == what)
+    if q := q.strip():
+        fields = (WalletAudit.account_name, WalletAudit.note, WalletAudit.changed_by)
+        changes = changes.where(or_(*(f.ilike(like(q), escape="\\") for f in fields)))
+    rows, page = paged(db, changes, p, SHORT_PAGE)
     return {
         "accounts": [
             {"id": a.id, "name": a.name, "balance": credits(left.get(a.id, 0))}
@@ -1233,7 +1335,7 @@ def recharge(db: DB, user: AdminUser, p: PageNumber = 1):
              "by": a.changed_by, "source": a.source}
             for a in rows
         ],
-        "more": more,
+        "page": page,
     }  # fmt: skip
 
 
@@ -1408,6 +1510,7 @@ def reset_password(db: DB, user: AdminUser, account_id: int):
     login = db.scalar(select(User).where(User.account_id == row.id))
     password = security.temporary_password()
     login.password_hash, login.must_change_password = security.hash_password(password), True
+    login.mail_state = ""  # they get this password instead of an email
     security.end_all_sessions(db, login)
     security.clear_failures(db, login.email)
     db.commit()
@@ -1420,8 +1523,7 @@ def send_password_link(db: DB, user: AdminUser, account_id: int):
     login = db.scalar(select(User).where(User.account_id == row.id))
     if not mailer.ready():
         raise HTTPException(503, "Emails aren't set up on the server yet.")
-    if not email_link(db, login, new=login.must_change_password):
-        raise HTTPException(502, "The email couldn't be sent. Try again, or give them a temporary password.")
+    email_link(db, login, new=login.must_change_password)
     return {"email": login.email}
 
 

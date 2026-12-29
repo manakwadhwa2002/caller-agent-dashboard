@@ -34,8 +34,16 @@ PASSWORD = "correct horse"
 HASH = security.hash_password(PASSWORD)
 
 
+class Now:
+    """Runs what would be done in the background straight away."""
+
+    def submit(self, work, *args):
+        work(*args)
+
+
 @pytest.fixture
-def db():
+def db(monkeypatch):
+    monkeypatch.setattr(main, "mail_queue", Now())
     names = ", ".join(f"app.{t.name}" for t in Base.metadata.sorted_tables)
     with main.engine.begin() as connection:
         connection.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))

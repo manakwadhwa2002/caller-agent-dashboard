@@ -47,8 +47,16 @@ Plivo's own record. A balance is always the sum of the wallet history.
 
 ## Account types
 
-`backend/app/kinds.py` lists them. Each has its own contact form, Excel template and download. A type can only
-make calls once the voice agent has a script for it (`has_script`). Only the school type has one today.
+`TYPES` in `backend/app/kinds.py`: school, office and other. A type only groups accounts, and gives the contact form
+until a number is linked. **Explore** counts the accounts of each type.
+
+## Lists and emails
+
+Every list comes in pages from `paged()`, which also gives the total. Accounts can be searched and filtered.
+
+Login emails go out in the background, so nobody waits for the mail server. `users.mail_state` holds the result, and
+a failed one shows beside the account with **Send again**. "Sent" means the mail server took it. A wrong address can
+still bounce later, to the sender's mailbox.
 
 ## Making real calls
 

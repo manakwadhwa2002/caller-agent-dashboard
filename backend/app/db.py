@@ -67,6 +67,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(200), unique=True)
     password_hash: Mapped[str] = mapped_column(String(200))
     must_change_password: Mapped[bool] = mapped_column(default=False)
+    mail_state: Mapped[str] = mapped_column(String(10), default="", server_default="")  # sending, sent or failed
+    mail_at: Mapped[datetime | None]  # when the last login email was started
     account_id: Mapped[int | None] = mapped_column(ForeignKey("app.accounts.id"), index=True)
     account: Mapped[Account | None] = relationship()
 
@@ -311,6 +313,8 @@ def _upgrade(connection):
     """For databases made by an earlier version. Safe to run every time."""
     run = lambda sql: connection.execute(text(sql))  # noqa: E731
     run("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS plan JSONB")
+    run("ALTER TABLE app.users ADD COLUMN IF NOT EXISTS mail_state VARCHAR(10) NOT NULL DEFAULT ''")
+    run("ALTER TABLE app.users ADD COLUMN IF NOT EXISTS mail_at TIMESTAMP")
     # Agents used to belong to accounts, and an account had one number
     columns = "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'app' "
     if not run(columns + "AND table_name = 'leads' AND column_name = 'agent'").scalar():

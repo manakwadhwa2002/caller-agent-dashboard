@@ -8,7 +8,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from app import main
-from app.db import Contact, Job, LoginSession, PhoneNumber, now
+from app.db import Account, Contact, Job, LoginSession, PhoneNumber, User, now
 
 CALL = {
     "call_id": "c1", "ended_at": "2026-12-29T10:00:00+00:00", "caller": "919800000001", "duration_seconds": 61,
@@ -449,6 +449,43 @@ def test_every_wallet_change_is_audited(db, account, admin, agent, credit):
         with pytest.raises(DBAPIError), main.engine.begin() as sql:
             sql.execute(text(change))
     assert account.get("/api/admin/recharge").status_code == 404
+
+
+def test_finding_accounts(db, admin, credit):
+    credit(20)
+    db.add_all([Account(name=f"Office {n:02}", kind="office", phone="98765 00000") for n in range(25)])
+    db.flush()
+    db.add_all([User(email=f"o{a.id}@x.test", password_hash="x", account_id=a.id)
+                for a in db.scalars(select(Account).where(Account.kind == "office"))])  # fmt: skip
+    db.commit()
+    get = lambda query="": admin.get(f"/api/admin/overview?{query}").json()  # noqa: E731
+    names = lambda query: [a["name"] for a in get(query)["accounts"]]  # noqa: E731
+    first = get()
+    assert first["page"] == {"p": 1, "size": 20, "total": 27} and len(first["accounts"]) == 20
+    assert first["types"] == {"school": 2, "office": 25}
+    assert len(names("p=2")) == 7 and names("p=99") == names("p=2")
+    assert not {*names("p=1")} & {*names("p=2")}
+    assert names("q=account b") == ["Account B"] and names("q=a@x.test") == ["Account A"]
+    assert names("q=%2B91800000 0002") == [] and names("q=%2B9180000 00001") == ["Account A"]
+    assert names("q=%25") == [] and get("q=9876500000")["page"]["total"] == 25
+    assert names("type=school&state=low") == ["Account B"] and names("state=calling") == ["Account A"]
+    assert get("state=no_number")["page"]["total"] == 26 and names("state=disabled") == []
+
+    page = admin.get("/api/admin/explore").json()
+    seen = {t["key"]: (t["accounts"], t["calling"], t["held"]) for t in page["types"]}
+    assert seen == {"school": (2, 1, 20), "office": (25, 0, 0), "general": (0, 0, 0)}
+    assert page["needs"] == {"email": 0, "low": 26, "no_number": 26, "disabled": 0}
+
+
+def test_wallet_changes_come_in_pages(admin, account, credit):
+    for n in range(12):
+        credit(n + 1)
+    get = lambda query: admin.get(f"/api/admin/recharge?{query}").json()  # noqa: E731
+    assert get("")["page"] == {"p": 1, "size": 10, "total": 12}
+    assert [row["credits"] for row in get("p=2")["rows"]] == [2, 1]
+    assert get("what=call")["rows"] == [] and get("what=topup&q=account a")["page"]["total"] == 12
+    assert get("q=account b")["page"]["total"] == 0
+    assert account.get("/api/wallet?p=2").json()["page"] == {"p": 2, "size": 10, "total": 12}
 
 
 def delete_account(client, name, account_id=1):

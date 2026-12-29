@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import type { Calling, Entry, PhoneNumber, Status } from "./api";
+import type { Calling, Entry, Page, PhoneNumber, Status } from "./api";
 
 export const STATUS: Record<Status, string> = { hot: "Hot", warm: "Warm", cold: "Cold", needs_review: "Check" };
 export const INTENT: Record<string, string> = {
@@ -73,13 +73,30 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   return <div className="empty"><h3>{title}</h3>{children}</div>;
 }
 
-export function Pager({ p, more, go }: { p: number; more: boolean; go: (p: number) => void }) {
-  if (p === 1 && !more) return null;
+/** The page buttons to show: all of up to 7, or the first, the last and those around this one. 0 is a gap. */
+function pageButtons(p: number, last: number) {
+  if (last <= 7) return Array.from({ length: last }, (_, i) => i + 1);
+  const shown = [...new Set([1, p - 1, p, p + 1, last])].filter((n) => n >= 1 && n <= last).sort((a, b) => a - b);
+  return shown.flatMap((n, i) => (i && n - shown[i - 1] === 2 ? [n - 1, n] : i && n - shown[i - 1] > 2 ? [0, n] : [n]));
+}
+
+export function Pager({ page: { p, size, total }, go }: { page: Page; go: (p: number) => void }) {
+  const nav = useRef<HTMLElement>(null);
+  if (!total) return null;
+  const last = Math.ceil(total / size);
+  const open = (n: number) => {
+    const list = nav.current?.previousElementSibling;
+    if (list && list.getBoundingClientRect().top < 0) list.scrollIntoView();
+    go(n);
+  };
   return (
-    <nav className="pager" aria-label="Pages">
-      <button disabled={p === 1} onClick={() => go(p - 1)}>Newer</button>
-      <span>Page {p}</span>
-      <button disabled={!more} onClick={() => go(p + 1)}>Older</button>
+    <nav className="pager" aria-label="Pages" ref={nav}>
+      <span role="status">Showing {num((p - 1) * size + 1)}–{num(Math.min(p * size, total))} of {num(total)}</span>
+      {last > 1 && <div>
+        <button disabled={p === 1} onClick={() => open(p - 1)}>Previous</button>
+        {pageButtons(p, last).map((n, i) => n ? <button key={n} className="page-number" aria-label={`Page ${n}`} aria-current={n === p ? "page" : undefined} onClick={() => open(n)}>{num(n)}</button> : <i key={`gap${i}`} aria-hidden="true">…</i>)}
+        <button disabled={p === last} onClick={() => open(p + 1)}>Next</button>
+      </div>}
     </nav>
   );
 }

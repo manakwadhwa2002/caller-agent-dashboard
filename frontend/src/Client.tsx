@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { download, useAction, useLoad, type Entry, type Lead, type FollowUpInfo, type Status, useKind } from "./api";
+import { download, useAction, useLoad, type Entry, type Lead, type Page, type FollowUpInfo, type Status, useKind } from "./api";
 import { CONCERN, Empty, Heat, INTENT, length, Loading, Notice, num, Pager, plural, STATUS, WalletRows, when, Score } from "./ui";
 import { FollowUp } from "./FollowUp";
 import { LeadPanel } from "./LeadPanel";
@@ -22,6 +22,7 @@ export function useFilters() {
 
 export function SearchBox({ value, onSearch, label }: { value: string; onSearch: (q: string) => void; label: string }) {
   const [text, setText] = useState(value);
+  useEffect(() => { if (!value) setText(""); }, [value]); // the filters were cleared
   useEffect(() => {
     if (text === value) return;
     const timer = setTimeout(() => onSearch(text), 350);
@@ -87,7 +88,7 @@ export function Leads() {
   const { id } = useParams();
   const navigate = useNavigate();
   const f = useFilters();
-  const { data, error, reload, stale } = useLoad<{ rows: Lead[]; more: boolean; follow_up: FollowUpInfo }>(`/leads?${f.query}`);
+  const { data, error, reload, stale } = useLoad<{ rows: Lead[]; page: Page; follow_up: FollowUpInfo }>(`/leads?${f.query}`);
   const { busy, error: failed, run } = useAction();
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [said, setSaid] = useState("");
@@ -143,7 +144,7 @@ export function Leads() {
         </table>
         </>
       )}
-      {data && <Pager p={f.p} more={data.more} go={(p) => f.set({ p: String(p) })} />}
+      {data && <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />}
       {id && <LeadPanel key={id} id={id} info={data?.follow_up} onClose={() => navigate(`/leads?${f.query}`)} onChanged={reload} />}
     </>
   );
@@ -151,14 +152,14 @@ export function Leads() {
 
 export function Wallet() {
   const f = useFilters();
-  const { data, error, reload } = useLoad<{ rows: Entry[]; more: boolean; balance: number; used: number; rate: number; browser_rate: number }>(`/wallet?${f.query}`);
+  const { data, error, reload } = useLoad<{ rows: Entry[]; page: Page; balance: number; used: number; rate: number; browser_rate: number }>(`/wallet?${f.query}`);
   if (!data) return <Loading error={error} retry={reload} />;
   return (
     <>
       <div className="title"><h1>Wallet</h1></div>
       <div className="card mint balance"><span>Credits left</span><b>{num(data.balance)}</b><small>1 credit is ₹1. Phone calls use {num(data.rate)} a minute and browser calls {num(data.browser_rate)}, counted in half minutes. {num(data.used)} used this month.</small></div>
       <section className="card"><div className="head"><h2>History</h2></div><WalletRows rows={data.rows} /></section>
-      <Pager p={f.p} more={data.more} go={(p) => f.set({ p: String(p) })} />
+      <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />
     </>
   );
 }
