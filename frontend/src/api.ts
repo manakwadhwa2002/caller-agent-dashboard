@@ -112,6 +112,7 @@ export type Lead = {
   summary: string; name: string; details: Record<string, string>; seconds: number; followed_up: boolean;
 };
 export type FullLead = Lead & {
+  rationale: string; next_step: { title: string; how: string }; channel: string;
   contact_notes: string; whatsapp: string; do_not_contact: boolean; agent_status: Status;
   credits: number; note: string; transcript: { speaker: "agent" | "caller"; text: string }[];
 };

@@ -19,7 +19,7 @@ from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from . import calling, excel, security
+from . import calling, excel, scoring, security
 from .db import (
     Account,
     Contact,
@@ -246,7 +246,16 @@ def change_password(db: DB, user: SignedIn, form: NewPassword):
 account = APIRouter(prefix="/api")
 
 
-def lead_json(lead: Lead, full: bool = False) -> dict:
+def channel(db: Session, lead: Lead) -> str:
+    if lead.call_id.startswith("browser-"):
+        return "Browser test"
+    placed = db.scalar(select(Job.id).where(Job.call_id == lead.call_id))
+    return "Outgoing call" if placed else "Incoming call"
+
+
+def lead_json(lead: Lead, db: Session | None = None) -> dict:
+    """With db, everything about the lead. Without, just what a list shows."""
+    full = db is not None
     contact = lead.contact
     data = {
         "id": lead.id, "ended_at": stamp(lead.ended_at), "phone": lead.phone, "status": lead.status,
@@ -255,7 +264,12 @@ def lead_json(lead: Lead, full: bool = False) -> dict:
         "seconds": lead.duration_seconds, "followed_up": lead.followed_up,
     }  # fmt: skip
     if full:
+        rules = (lead.intent, lead.pain_point, lead.whatsapp_consent)
+        title, how = scoring.next_step(lead.intent, lead.whatsapp_consent, lead.whatsapp_number)
         data |= {
+            "rationale": scoring.rationale(*rules),
+            "next_step": {"title": title, "how": how},
+            "channel": channel(db, lead),
             "contact_notes": contact.notes if contact else "",
             "whatsapp": lead.whatsapp_number if lead.whatsapp_consent else "",
             "do_not_contact": bool(contact and contact.do_not_contact),
@@ -386,7 +400,7 @@ def own(db: Session, model, row_id: int, user: User):
 
 @account.get("/leads/{lead_id}")
 def get_lead(db: DB, user: AccountUser, lead_id: int):
-    return lead_json(own(db, Lead, lead_id, user), full=True)
+    return lead_json(own(db, Lead, lead_id, user), db)
 
 
 class LeadChange(BaseModel):
@@ -400,7 +414,25 @@ def change_lead(db: DB, user: AccountUser, lead_id: int, form: LeadChange):
     lead = own(db, Lead, lead_id, user)
     lead.status, lead.note, lead.followed_up = form.status, form.note.strip(), form.followed_up
     db.commit()
-    return lead_json(lead, full=True)
+    return lead_json(lead, db)
+
+
+class Correction(BaseModel):
+    intent: Literal[tuple(INTENT)]
+    concern: Literal[tuple(CONCERN)]
+
+
+@account.post("/leads/{lead_id}/rescore")
+def rescore(db: DB, user: AccountUser, lead_id: int, form: Correction):
+    """Score again from the corrected details, with the same points the agent uses."""
+    lead = own(db, Lead, lead_id, user)
+    lead.intent, lead.pain_point = form.intent, form.concern
+    lead.score, lead.status = scoring.score(form.intent, form.concern, lead.whatsapp_consent)
+    if form.intent == "do_not_contact" and lead.contact:
+        lead.contact.do_not_contact = True
+        calling.cancel_queued(db, lead.account_id, lead.contact.id)
+    db.commit()
+    return lead_json(lead, db)
 
 
 def contact_json(contact: Contact) -> dict:

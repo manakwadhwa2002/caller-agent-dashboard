@@ -4,7 +4,7 @@ import { HashRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation
 import { AccountPage, NewAccount, Overview, Plans } from "./Admin";
 import { api, KindContext, session, useAction, type User } from "./api";
 import { Numbers } from "./Numbers";
-import { Dashboard, LeadPage, Leads, Wallet } from "./Client";
+import { Dashboard, Leads, Wallet } from "./Client";
 import { Contacts } from "./Contacts";
 import { Empty, Loading, Notice } from "./ui";
 import "./styles.css";
@@ -75,7 +75,8 @@ function Password({ user, signIn }: { user: User; signIn: SignIn }) {
 
 function Shell({ user, signOut }: { user: User; signOut: () => void }) {
   const { pathname } = useLocation();
-  useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+  const page = pathname.split("/")[1]; // opening a lead keeps the list where it was
+  useEffect(() => { window.scrollTo(0, 0); }, [page]);
   const links = user.must_change_password ? [] : user.admin
     ? [["/", "Accounts"], ["/plans", "Plans"]]
     : [["/", "Home"], ["/leads", "Leads"], ["/contacts", "Contacts"], ["/numbers", "Numbers"], ["/wallet", "Wallet"]];
@@ -133,7 +134,7 @@ function App() {
         </> : <>
           <Route path="/" element={<Dashboard />} />
           <Route path="/leads" element={<Leads />} />
-          <Route path="/leads/:id" element={<LeadPage />} />
+          <Route path="/leads/:id" element={<Leads />} />
           <Route path="/contacts" element={<Contacts />} />
           <Route path="/numbers" element={<Numbers />} />
           <Route path="/wallet" element={<Wallet />} />

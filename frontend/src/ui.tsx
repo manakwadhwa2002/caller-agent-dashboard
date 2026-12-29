@@ -30,6 +30,18 @@ export function Heat({ status }: { status: Status }) {
   return <span className={`heat ${status}`}><i aria-hidden="true" />{STATUS[status]}</span>;
 }
 
+/** The score as a ring, 0 to 100. */
+export function Score({ score, status, small = false }: { score: number; status: Status; small?: boolean }) {
+  const round = 2 * Math.PI * 25;
+  return (
+    <svg className={`score ${status} ${small ? "small" : ""}`} viewBox="0 0 60 60" role="img" aria-label={`Score ${score} of 100`}>
+      <circle cx="30" cy="30" r="25" className="rest" />
+      {score > 0 && <circle cx="30" cy="30" r="25" className="part" strokeDasharray={`${(round * Math.min(score, 100)) / 100} ${round}`} transform="rotate(-90 30 30)" />}
+      <text x="30" y="30" dominantBaseline="central" textAnchor="middle">{score}</text>
+    </svg>
+  );
+}
+
 export function Notice({ children, bad = false }: { children: ReactNode; bad?: boolean }) {
   if (!children) return null;
   return <p className={`notice ${bad ? "bad" : ""}`} role={bad ? "alert" : "status"}>{bad && <b aria-hidden="true">!</b>}<span>{children}</span></p>;

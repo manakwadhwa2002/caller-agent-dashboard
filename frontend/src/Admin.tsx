@@ -119,7 +119,8 @@ export function AccountPage() {
   return (
     <>
       <p className="crumb"><Link to="/">Accounts</Link></p>
-      <header className="hero"><div><p className="big">{num(s.balance)}</p><h1>{s.name}<small>credits in the wallet</small></h1></div></header>
+      <div className="title"><h1>{s.name}</h1></div>
+      <div className="card mint balance"><span>Credits in the wallet</span><b>{num(s.balance)}</b></div>
       {!ask && <Notice bad>{failed}</Notice>}
       <Notice>{said}</Notice>
       <div className="split">
@@ -139,7 +140,7 @@ export function AccountPage() {
           </div>
         </section>
       </div>
-      <section>
+      <section className="card">
         <div className="head"><h2>Calls</h2><button disabled={!s.calling.on || !s.active || !s.fresh || s.balance <= 0} onClick={() => setAsk("call")}>Call all new ({num(s.fresh)})</button></div>
         {!s.jobs.length ? <p className="dim pad">{plural(s.contacts, "contact")} uploaded. {s.calling.server_on ? "No calls placed yet." : "Outgoing calls are switched off on the server."}</p> : (
           <table><thead><tr><th>Name</th><th>Result</th><th>Time</th><th className="n">Length</th></tr></thead>
@@ -149,7 +150,7 @@ export function AccountPage() {
               <td data-label="Time">{when(j.at)}</td><td data-label="Length" className="n">{j.seconds ? length(j.seconds) : "–"}</td></tr>)}</tbody></table>
         )}
       </section>
-      <section><div className="head"><h2>Wallet history</h2></div><WalletRows rows={s.entries.rows} admin /></section>
+      <section className="card"><div className="head"><h2>Wallet history</h2></div><WalletRows rows={s.entries.rows} admin /></section>
       <Pager p={p} more={s.entries.more} go={(n) => setParams(n > 1 ? { p: String(n) } : {})} />
       <Confirm open={!!ask} title={ask ? titles[ask][0] : ""} action={ask ? titles[ask][1] : ""} busy={busy} error={failed} onYes={yes} onNo={() => { setAsk(null); setError(""); }}>
         {ask === "password" && <p>{s.email} is logged out everywhere and gets a new temporary password.</p>}

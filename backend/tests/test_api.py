@@ -223,6 +223,21 @@ def test_lead_search_filter_and_edit(account, agent, add):
     assert account.patch("/api/leads/1", json={"status": "boiling"}).status_code == 422
 
 
+def test_rescore_uses_the_corrected_details(account, other, agent, add):
+    add()
+    agent.post("/api/agent/calls", json=CALL)
+    lead = account.get("/api/leads/1").json()
+    assert "+60" in lead["rationale"] and "+25" in lead["rationale"] and lead["channel"] == "Incoming call"
+    assert lead["next_step"]["title"] == "Send the payment link"
+    url, form = "/api/leads/1/rescore", {"intent": "details_requested", "concern": "other"}
+    changed = account.post(url, json=form).json()
+    assert (changed["score"], changed["status"], changed["agent_status"]) == (60, "warm", "hot")
+    assert other.post(url, json=form).status_code == 404
+    assert account.post(url, json=form | {"intent": "anything"}).status_code == 422
+    stop = account.post(url, json=form | {"intent": "do_not_contact"}).json()
+    assert (stop["score"], stop["status"], stop["do_not_contact"]) == (0, "cold", True)
+
+
 # --- The voice agent
 
 
