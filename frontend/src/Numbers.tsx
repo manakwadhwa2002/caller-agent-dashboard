@@ -1,13 +1,16 @@
-import { useLoad } from "./api";
+import { useLoad, type PhoneNumber } from "./api";
 import { Notice } from "./ui";
 
 /** The linked number, and a preview: buying numbers isn't built yet. */
 export function Numbers() {
-  const { data } = useLoad<{ phone: string }>("/number");
+  const { data } = useLoad<PhoneNumber[]>("/numbers");
   return (
     <>
-      <div className="title"><h1>Your phone number</h1></div>
-      {data && <div className="card mint balance"><span>{data.phone ? "Calls to and from this number are handled by your agent" : "No number is linked to your account. Your account manager can link one."}</span>{data.phone && <b>{data.phone}</b>}</div>}
+      <div className="title"><h1>Your phone numbers</h1></div>
+      {data && (data.length ? (
+        <table><thead><tr><th>Phone number</th><th>Agent</th><th>What it does</th></tr></thead>
+          <tbody>{data.map((n) => <tr key={n.id}><td data-label="Phone number" className="strong">{n.phone}</td><td data-label="Agent">{n.label}</td><td data-label="What it does">{n.about}</td></tr>)}</tbody></table>
+      ) : <Notice>No number is linked to your account. Your account manager can link one.</Notice>)}
       <div className="title"><h2>Buy a number</h2><span className="tag">Coming soon</span></div>
       <Notice>Buying a number yourself isn't available yet.</Notice>
       <form className="search" onSubmit={(e) => e.preventDefault()}>

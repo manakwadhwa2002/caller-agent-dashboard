@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import calling, main
-from app.db import Account, Job, balance, now
+from app.db import Account, Job, PhoneNumber, balance, now
 
 ALWAYS = calling.Settings(enabled=True, start_hour=0, end_hour=24)
 
@@ -58,17 +58,17 @@ def test_a_call_from_start_to_finish(db, account, agent, add, credit, plivo):
     body = {"call_id": "call-1", "ended_at": "2026-12-29T10:00:00Z", "status": "warm", "score": 40,
             "duration_seconds": 500, "transcript": [{"speaker": "caller", "text": "ok"}]}  # fmt: skip
     agent.post("/api/agent/calls", json=body)
-    assert balance(db, 1) == 100
+    assert balance(db, 1) == 10_000
     plivo.results["call-1"] = {"bill_duration": 95, "hangup_cause_name": "Normal Hangup"}
     calling.tick(db, plivo, ALWAYS)
-    assert state(db, first) == "talked" and balance(db, 1) == 96
+    assert state(db, first) == "talked" and balance(db, 1) == 9_600
     lead = account.get("/api/leads/1").json()
-    assert (lead["seconds"], lead["credits"], lead["name"]) == (95, 2, "Asha")
+    assert (lead["seconds"], lead["credits"], lead["name"]) == (95, 4, "Asha")
 
     assert state(db, second) == "calling"
     plivo.results["call-2"] = {"bill_duration": 0, "hangup_cause_name": "No Answer"}
     calling.tick(db, plivo, ALWAYS)
-    assert state(db, second) == "no_answer" and balance(db, 1) == 96
+    assert state(db, second) == "no_answer" and balance(db, 1) == 9_600
     assert start(account).json() == {"queued": 0}  # "all new" leaves out people already tried
     assert start(account, second.id).json() == {"queued": 1}
 
@@ -107,14 +107,29 @@ def test_switched_off_server_refuses_to_line_up(account, add, credit):
     assert start(account).status_code == 400
 
 
-def test_empty_wallet_stops_calls(db, account, add, credit, plivo):
-    row = add()
-    assert start(account).status_code == 400
-    credit(1)
-    start(account)
-    credit(-1)
-    calling.tick(db, plivo, ALWAYS)
-    assert plivo.rang == [] and state(db, row) == "queued"
+def test_low_credits_limit_calls(db, account, add, credit, plivo):
+    first, second, third = add(), add("+919800000002"), add("+919800000003")
+    credit(4)
+    low = start(account, first.id)
+    assert low.status_code == 400 and "below 5 credits" in low.json()["detail"]
+    credit(5)  # 9 credits: one person at a time
+    assert start(account).status_code == 400 and start(account, first.id, second.id).status_code == 400
+    assert start(account, first.id).json() == {"queued": 1}
+    assert start(account, second.id).status_code == 400  # the first is still in line
+    credit(1)  # 10 credits: no limit
+    assert start(account, second.id, third.id).json() == {"queued": 2}
+
+    # Credits ran low with people in line: they wait, then go one at a time
+    two_lines = calling.Settings(enabled=True, start_hour=0, end_hour=24, max_live=2)
+    credit(-6)
+    calling.tick(db, plivo, two_lines)
+    assert plivo.rang == [] and state(db, first) == "queued"
+    credit(3)
+    calling.tick(db, plivo, two_lines)
+    assert len(plivo.rang) == 1
+    credit(50)
+    calling.tick(db, plivo, two_lines)
+    assert len(plivo.rang) == 2
 
 
 def test_pausing_or_clearing_empties_the_line(db, account, admin, add, credit, plivo):
@@ -202,19 +217,29 @@ def test_account_flag_defaults_to_off(db):
     assert db.get(Account, 2).can_call is False
 
 
-def test_calls_go_out_from_the_linked_number(db, account, admin, add, credit, plivo, monkeypatch):
+def test_calls_go_out_from_the_chosen_number(db, account, admin, agent, add, credit, plivo):
     credit(100)
-    row = add()
-    assert start(account).json() == {"queued": 1}
-    admin.patch("/api/admin/numbers/1", json={"account": 0})  # unlinking clears the line
+    row, second = add(), add("+919800000002")
+    links = "/api/admin/accounts/1/numbers"
+    assert start(account, row.id).json() == {"queued": 1}
+    admin.delete(links + "/1")  # clears its line
     calling.tick(db, plivo, ALWAYS)
     assert plivo.rang == [] and state(db, row) != "queued"
     refused = start(account, row.id)
     assert refused.status_code == 400 and "No phone number" in refused.json()["detail"]
-    admin.patch("/api/admin/accounts/1", json={"number": 1})
-    assert start(account, row.id).json() == {"queued": 1}
+
+    db.add(PhoneNumber(phone="+918000000002"))
+    db.commit()
+    admin.post(links, json={"number": 1, "agent": "school"})
+    admin.post(links, json={"number": 2, "agent": "growth"})
+    assert start(account, row.id).status_code == 400  # two numbers, so say which
+    call = lambda who, number: account.post("/api/calls/start", json={"contacts": [who.id], "number": number}).json()  # noqa: E731
+    assert call(row, 2) == {"queued": 1} and call(second, 1) == {"queued": 1}
+    admin.put(links + "/1", json={"number": 1, "agent": "growth"})  # only its own line is cleared
+    assert (state(db, row), state(db, second)) == ("queued", "")
     calling.tick(db, plivo, ALWAYS)
-    assert plivo.used == "+918000000001"
+    assert plivo.used == "+918000000002"
+    assert agent.get("/api/agent/caller", params={"call_id": "call-1"}).json()["agent"] == "growth"
 
 
 def test_reading_numbers_from_plivo(admin, monkeypatch):

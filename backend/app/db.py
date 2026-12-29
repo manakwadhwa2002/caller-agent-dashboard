@@ -2,7 +2,7 @@
 
 DATABASE_URL points at Postgres: local now, Supabase later. The tables live in their own
 "app" schema, which Supabase's public data API doesn't expose.
-Credits are stored as whole "units": 1 unit = 30 seconds = half a credit.
+1 credit is 1 rupee, stored in whole "units": 1 unit = 1 paisa = 0.01 credit.
 """
 
 import os
@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from dotenv import load_dotenv
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     ForeignKey,
     Index,
     MetaData,
@@ -18,16 +19,23 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    delete,
     func,
     select,
     text,
+    update,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 load_dotenv()
 
-UNIT_SECONDS = 30
+CREDIT = 100  # units
+# What a minute of talking takes from the wallet, charged for every started half minute
+PHONE_RATE = round(float(os.getenv("RUPEES_PER_MINUTE") or 2) * CREDIT)
+BROWSER_RATE = round(float(os.getenv("BROWSER_RUPEES_PER_MINUTE") or 1.5) * CREDIT)
+# With fewer credits than this, one call at a time, and then none
+ONE_AT_A_TIME, NO_CALLS = 10 * CREDIT, 5 * CREDIT
 
 
 def now() -> datetime:
@@ -43,7 +51,7 @@ class Account(Base):
     __tablename__ = "accounts"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
-    kind: Mapped[str] = mapped_column(String(20), default="school")  # its agent, see kinds.py
+    kind: Mapped[str] = mapped_column(String(20), default="general")  # its type, a key of TYPES
     contact_name: Mapped[str] = mapped_column(String(80), default="")
     phone: Mapped[str] = mapped_column(String(20), default="")
     active: Mapped[bool] = mapped_column(default=True)
@@ -68,14 +76,16 @@ class User(Base):
 
 
 class PhoneNumber(Base):
-    """One of our phone numbers. The account it is linked to gets its calls and calls out from it."""
+    """One of our phone numbers. Linked to an account, it has one agent, which talks on all its calls."""
 
     __tablename__ = "phone_numbers"
+    __table_args__ = (CheckConstraint("(account_id IS NULL) = (agent = '')", name="linked_with_agent"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     phone: Mapped[str] = mapped_column(String(20), unique=True)  # +91...
     # False when Plivo sends its calls somewhere other than our voice agent
     ready: Mapped[bool] = mapped_column(default=True)
-    account_id: Mapped[int | None] = mapped_column(ForeignKey("app.accounts.id"), unique=True)
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("app.accounts.id"), index=True)
+    agent: Mapped[str] = mapped_column(String(20), default="", server_default="")  # a key of AGENTS
 
 
 class LoginSession(Base):
@@ -83,15 +93,6 @@ class LoginSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("app.users.id"), index=True)
     expires_at: Mapped[datetime]
-
-
-class Plan(Base):
-    __tablename__ = "plans"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(60))
-    price_rupees: Mapped[int]
-    units: Mapped[int]
-    active: Mapped[bool] = mapped_column(default=True)
 
 
 class Entry(Base):
@@ -103,12 +104,64 @@ class Entry(Base):
     created_at: Mapped[datetime] = mapped_column(default=now)
     kind: Mapped[str] = mapped_column(String(12))  # topup, adjustment or call
     units: Mapped[int]
-    amount_rupees: Mapped[int] = mapped_column(default=0)
     note: Mapped[str] = mapped_column(String(200), default="")
-    reference: Mapped[str] = mapped_column(String(80), default="")
+    reference: Mapped[str] = mapped_column(String(80), default="", server_default="")
     created_by: Mapped[str] = mapped_column(String(200), default="")
     # Stops a double click or a repeated webhook from counting twice.
     request_id: Mapped[str] = mapped_column(String(140), unique=True)
+
+
+class WalletAudit(Base):
+    """Every change to wallet_entries, whoever made it. Postgres writes these itself, see AUDIT."""
+
+    __tablename__ = "wallet_audit"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(default=now)
+    action: Mapped[str] = mapped_column(String(6))  # INSERT, UPDATE, DELETE, or CLOSED with the whole account
+    entry_id: Mapped[int]
+    account_id: Mapped[int] = mapped_column(index=True)  # no foreign key: this outlives the account
+    account_name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(12))
+    change: Mapped[int]  # units added to or taken from the balance
+    balance_after: Mapped[int]
+    note: Mapped[str] = mapped_column(String(200))
+    changed_by: Mapped[str] = mapped_column(String(200))  # the admin, or "call agent"
+    source: Mapped[str] = mapped_column(String(80))  # the program connected to Postgres
+    db_user: Mapped[str] = mapped_column(String(80))
+
+
+# In Postgres itself, so a change made by hand or by another program is recorded too.
+AUDIT = """
+CREATE OR REPLACE FUNCTION app.audit_wallet() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    e app.wallet_entries := CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+    delta integer := (CASE WHEN TG_OP = 'DELETE' THEN 0 ELSE NEW.units END)
+                   - (CASE WHEN TG_OP = 'INSERT' THEN 0 ELSE OLD.units END);
+BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('app.closing', true) = e.account_id::text THEN
+        RETURN NULL;  -- the whole account goes, which close_account() records as one row
+    END IF;
+    IF TG_OP = 'UPDATE' AND NEW.account_id <> OLD.account_id THEN
+        RAISE EXCEPTION 'A wallet entry cannot move to another account';
+    END IF;
+    PERFORM pg_advisory_xact_lock(7261, e.account_id);  -- so balance_after is right
+    INSERT INTO app.wallet_audit (at, action, entry_id, account_id, account_name, kind, change, balance_after,
+                                  note, changed_by, source, db_user)
+    VALUES (date_trunc('second', clock_timestamp() AT TIME ZONE 'UTC'), TG_OP, e.id, e.account_id,
+            coalesce((SELECT name FROM app.accounts WHERE id = e.account_id), ''), e.kind, delta,
+            (SELECT coalesce(sum(units), 0) FROM app.wallet_entries WHERE account_id = e.account_id),
+            e.note, e.created_by, left(current_setting('application_name'), 80), left(session_user, 80));
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER wallet_audit AFTER INSERT OR UPDATE OR DELETE ON app.wallet_entries
+    FOR EACH ROW EXECUTE FUNCTION app.audit_wallet();
+CREATE OR REPLACE FUNCTION app.keep_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'The wallet audit cannot be changed';
+END $$;
+CREATE OR REPLACE TRIGGER keep_audit BEFORE UPDATE OR DELETE ON app.wallet_audit
+    FOR EACH ROW EXECUTE FUNCTION app.keep_audit();
+"""
 
 
 class LoginFailure(Base):
@@ -172,6 +225,7 @@ class Job(Base):
     account_id: Mapped[int] = mapped_column(ForeignKey("app.accounts.id"), index=True)
     contact_id: Mapped[int | None] = mapped_column(ForeignKey("app.contacts.id", ondelete="SET NULL"), index=True)
     contact: Mapped[Contact | None] = relationship()
+    number_id: Mapped[int | None] = mapped_column(ForeignKey("app.phone_numbers.id"))  # which of ours calls
     phone: Mapped[str] = mapped_column(String(15))
     status: Mapped[str] = mapped_column(String(12), default="queued", index=True)
     detail: Mapped[str] = mapped_column(String(200), default="")
@@ -192,6 +246,7 @@ class Lead(Base):
     contact_id: Mapped[int | None] = mapped_column(ForeignKey("app.contacts.id", ondelete="SET NULL"), index=True)
     contact: Mapped[Contact | None] = relationship()
     call_id: Mapped[str] = mapped_column(String(100))
+    agent: Mapped[str] = mapped_column(String(20), default="")  # who talked: a key of AGENTS
     ended_at: Mapped[datetime] = mapped_column(index=True)
     phone: Mapped[str] = mapped_column(String(20), default="")
     duration_seconds: Mapped[int] = mapped_column(default=0)
@@ -247,8 +302,43 @@ class Talk(Base):
     account_id: Mapped[int] = mapped_column(ForeignKey("app.accounts.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(default=now)
     created_by: Mapped[str] = mapped_column(String(200), default="")
+    agent: Mapped[str] = mapped_column(String(20), default="")
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     started: Mapped[bool] = mapped_column(default=False)
+
+
+def _upgrade(connection):
+    """For databases made by an earlier version. Safe to run every time."""
+    run = lambda sql: connection.execute(text(sql))  # noqa: E731
+    run("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS plan JSONB")
+    # Agents used to belong to accounts, and an account had one number
+    columns = "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'app' "
+    if not run(columns + "AND table_name = 'leads' AND column_name = 'agent'").scalar():
+        run("ALTER TABLE app.leads ADD COLUMN agent VARCHAR(20) NOT NULL DEFAULT ''")
+        run("UPDATE app.leads l SET agent = a.kind FROM app.accounts a WHERE a.id = l.account_id")
+        # Credits used to be minutes, stored as half minutes. The number of credits stays the same.
+        run("UPDATE app.wallet_entries SET units = units * 50")
+        run("UPDATE app.leads SET units = units * 50")
+        run("ALTER TABLE app.wallet_entries ALTER COLUMN amount_rupees SET DEFAULT 0")
+        run("ALTER TABLE app.talks ADD COLUMN agent VARCHAR(20) NOT NULL DEFAULT ''")
+        run("ALTER TABLE app.call_jobs ADD COLUMN number_id INTEGER REFERENCES app.phone_numbers(id)")
+        run("ALTER TABLE app.phone_numbers ADD COLUMN agent VARCHAR(20) NOT NULL DEFAULT ''")
+        run("ALTER TABLE app.phone_numbers DROP CONSTRAINT IF EXISTS phone_numbers_account_id_key")
+        run("UPDATE app.phone_numbers n SET agent = a.kind FROM app.accounts a WHERE a.id = n.account_id")
+        run(
+            "ALTER TABLE app.phone_numbers ADD CONSTRAINT linked_with_agent CHECK ((account_id IS NULL) = (agent = ''))"
+        )
+        run("UPDATE app.accounts SET kind = 'school' WHERE kind = 'growth'")
+        run("DROP TABLE IF EXISTS app.plans")
+    run(AUDIT)
+    # What was in the wallets before the audit began
+    run(
+        "INSERT INTO app.wallet_audit (at, action, entry_id, account_id, account_name, kind, change, balance_after, "
+        "note, changed_by, source, db_user) SELECT e.created_at, 'INSERT', e.id, e.account_id, a.name, e.kind, "
+        "e.units, sum(e.units) OVER (PARTITION BY e.account_id ORDER BY e.id), e.note, e.created_by, "
+        "'before the audit', '' FROM app.wallet_entries e JOIN app.accounts a ON a.id = e.account_id "
+        "WHERE NOT EXISTS (SELECT 1 FROM app.wallet_audit) ORDER BY e.id"
+    )
 
 
 def make_engine(url: str | None = None):
@@ -259,18 +349,40 @@ def make_engine(url: str | None = None):
         url,
         pool_pre_ping=True,
         pool_size=5,
-        connect_args={"prepare_threshold": None},  # needed by Supabase's connection pooler
+        connect_args={
+            "prepare_threshold": None,
+            "application_name": "dashboard",
+        },  # needed by Supabase's connection pooler
     )
     with engine.begin() as connection:
         connection.execute(text("CREATE SCHEMA IF NOT EXISTS app"))
     Base.metadata.create_all(engine)
-    with engine.begin() as connection:  # for databases made before growth plans
-        connection.execute(text("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS plan JSONB"))
+    with engine.begin() as connection:
+        _upgrade(connection)
     return engine
 
 
-def number_of(db: Session, account_id: int) -> PhoneNumber | None:
-    return db.scalar(select(PhoneNumber).where(PhoneNumber.account_id == account_id))
+def close_account(db: Session, account: Account, who: str):
+    """Deletes an account and everything in it. The wallet audit stays."""
+    left = balance(db, account.id)
+    db.execute(select(func.set_config("app.closing", str(account.id), True)))
+    db.add(
+        WalletAudit(action="CLOSED", entry_id=0, account_id=account.id, account_name=account.name, kind="closed",
+                    change=-left, balance_after=0, note="Account deleted", changed_by=who, source="dashboard",
+                    db_user="")
+    )  # fmt: skip
+    users = select(User.id).where(User.account_id == account.id)
+    for table in (LoginSession, PasswordLink):
+        db.execute(delete(table).where(table.user_id.in_(users)))
+    for table in (Message, Lead, Job, Contact, Upload, Talk, Entry, User):
+        db.execute(delete(table).where(table.account_id == account.id))
+    free = update(PhoneNumber).where(PhoneNumber.account_id == account.id)
+    db.execute(free.values(account_id=None, agent=""))
+    db.execute(delete(Account).where(Account.id == account.id))
+
+
+def numbers_of(db: Session, account_id: int) -> list[PhoneNumber]:
+    return list(db.scalars(select(PhoneNumber).where(PhoneNumber.account_id == account_id).order_by(PhoneNumber.id)))
 
 
 def balance(db: Session, account_id: int) -> int:
@@ -285,14 +397,16 @@ def charge_call(db: Session, account_id: int, call_id: str, seconds: int, note: 
     taken = db.scalar(select(Entry).where(Entry.request_id == request_id))
     if taken:
         return -taken.units
-    units = -(-seconds // UNIT_SECONDS)  # every started half minute
+    rate = BROWSER_RATE if call_id.startswith("web-") else PHONE_RATE
+    units = -(-seconds // 30) * rate // 2  # every started half minute
+    note = f"{note}, {seconds // 60}:{seconds % 60:02} min at ₹{rate / CREDIT:g} a minute"
     if units > 0:
         db.add(
             Entry(
                 account_id=account_id,
                 kind="call",
                 units=-units,
-                note=note,
+                note=note[:200],
                 created_by="call agent",
                 request_id=request_id,
             )

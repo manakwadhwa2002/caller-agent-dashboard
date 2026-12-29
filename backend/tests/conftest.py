@@ -18,6 +18,8 @@ os.environ |= {
     "PLIVO_AUTH_ID": "",
     "PLIVO_AUTH_TOKEN": "",
     "PLAN_FEE": "50000",
+    "RUPEES_PER_MINUTE": "2",
+    "BROWSER_RUPEES_PER_MINUTE": "1.5",
 }
 
 import pytest  # noqa: E402
@@ -38,10 +40,10 @@ def db():
     with main.engine.begin() as connection:
         connection.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
     with Session(main.engine, expire_on_commit=False) as session:
-        a, b = Account(name="Account A", can_call=True), Account(name="Account B")
+        a, b = Account(name="Account A", kind="school", can_call=True), Account(name="Account B", kind="school")
         session.add_all([a, b])
         session.flush()
-        session.add(PhoneNumber(phone="+918000000001", account_id=a.id))
+        session.add(PhoneNumber(phone="+918000000001", account_id=a.id, agent="school"))
         session.add_all(
             [
                 User(email="admin@x.test", password_hash=HASH),
@@ -94,8 +96,8 @@ def add(db):
 
 @pytest.fixture
 def credit(db):
-    def give(units=100, account_id=1):
-        db.add(Entry(account_id=account_id, kind="topup", units=units, request_id=os.urandom(6).hex()))
+    def give(credits=100, account_id=1):
+        db.add(Entry(account_id=account_id, kind="topup", units=credits * 100, request_id=os.urandom(6).hex()))
         db.commit()
 
     return give

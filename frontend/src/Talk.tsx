@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, useKind, useLoad } from "./api";
-import { length, Notice, plural } from "./ui";
+import { api, useLoad, type Agent } from "./api";
+import { length, Notice, num, plural } from "./ui";
 
 const RATE = 16000;
 type Call = { hangUp: () => void; mute: (on: boolean) => void; level: () => number };
@@ -63,8 +63,9 @@ async function connect(url: string, token: string, mic: MediaStream, sound: Audi
 }
 
 export function Talk() {
-  const kind = useKind();
-  const { data, reload } = useLoad<{ balance: number }>("/dashboard");
+  const { data, reload } = useLoad<{ balance: number; agents: Agent[]; blocked: string; rate: number }>("/talk");
+  const [choice, setChoice] = useState("");
+  const agent = data?.agents.find((a) => a.key === choice) ?? data?.agents[0];
   const [state, setState] = useState<"idle" | "starting" | "live" | "ended">("idle");
   const [problem, setProblem] = useState("");
   const [muted, setMuted] = useState(false);
@@ -86,7 +87,7 @@ export function Talk() {
     let mic: MediaStream | undefined;
     try {
       mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      const { token, url } = await api<{ token: string; url: string }>("/talk", "POST");
+      const { token, url } = await api<{ token: string; url: string }>("/talk", "POST", { agent: agent!.key });
       const opened = await connect(url, token, mic, sound, () => here.current && setState("live"), (why) => {
         call.current = null;
         if (!here.current) return;
@@ -105,7 +106,6 @@ export function Talk() {
     }
   };
   const live = state === "live";
-  const empty = data && data.balance <= 0;
   return (
     <>
       <div className="title"><h1>Talk to your agent</h1></div>
@@ -116,15 +116,16 @@ export function Talk() {
         <p className="says" role="status">{state === "starting" ? "Connecting…" : live ? (muted ? "You're muted" : "The agent is listening") : state === "ended" ? "Call ended" : "Speak to the agent from this browser, with no phone call"}</p>
         {live && <p className="clock">{length(seconds)}</p>}
         {state === "ended" && <p>If you spoke, it shows up in <Link to="/leads">Leads</Link> in about a minute.</p>}
-        {state === "idle" && <p>{kind.has_script ? "It talks just as it does on a phone call. Use headphones if you hear an echo." : "The voice agent has no script for this type of account yet."}</p>}
+        {!live && state !== "starting" && data && data.agents.length > 1 && <label>Agent<select value={agent!.key} onChange={(e) => setChoice(e.target.value)}>{data.agents.map((a) => <option key={a.key} value={a.key}>{a.label}</option>)}</select></label>}
+        {state === "idle" && data && <p>{agent ? "It talks just as it does on a phone call. Use headphones if you hear an echo." : "No agent is linked to your account yet. Your account manager can add one."}</p>}
         <Notice bad>{problem}</Notice>
         <div className="row">
           {live ? <>
             <button onClick={() => { call.current?.mute(!muted); setMuted(!muted); }}>{muted ? "Unmute" : "Mute"}</button>
             <button className="primary" onClick={() => call.current?.hangUp()}>End call</button>
-          </> : <button className="primary" disabled={state === "starting" || !kind.has_script || !data || !!empty} onClick={start}>{state === "ended" ? "Talk again" : "Start talking"}</button>}
+          </> : <button className="primary" disabled={state === "starting" || !agent || !data || !!data.blocked} onClick={start}>{state === "ended" ? "Talk again" : "Start talking"}</button>}
         </div>
-        {data && <p className="dim">{empty ? "Your wallet is empty. Top up to talk." : `1 credit is 1 minute. You have ${plural(data.balance, "credit")}.`}</p>}
+        {data && <p className="dim">{data.blocked || `Each minute uses ${plural(data.rate, "credit")}. You have ${num(data.balance)}.`}</p>}
       </section>
     </>
   );

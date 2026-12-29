@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import security
-from .db import Account, Contact, Entry, Lead, Plan, User, charge_call, make_engine, now
+from .db import CREDIT, Account, Contact, Entry, Lead, User, charge_call, make_engine, now
 
 
 def make_admin(email: str):
@@ -75,19 +75,13 @@ def demo():
         if db.scalar(select(User.id).limit(1)):
             sys.exit("This demo database is already filled.")
         db.add(User(email="admin@demo.test", password_hash=security.hash_password(passwords["admin@demo.test"])))
-        db.add_all(
-            [
-                Plan(name="Demo small", price_rupees=5000, units=1000),
-                Plan(name="Demo large", price_rupees=20000, units=4400),
-            ]
-        )
-        account = Account(name="Demo Public School", contact_name="Demo Contact")
+        account = Account(name="Demo Public School", kind="school", contact_name="Demo Contact")
         other = Account(name="Demo Office", kind="office", contact_name="Demo Contact")
         db.add_all([account, other])
         db.flush()
         db.add(User(email="school@demo.test", account_id=account.id,
                     password_hash=security.hash_password(passwords["school@demo.test"])))  # fmt: skip
-        db.add(Entry(account_id=account.id, kind="topup", units=1000, amount_rupees=5000, note="Demo small plan",
+        db.add(Entry(account_id=account.id, kind="topup", units=500 * CREDIT, note="Demo credits",
                      created_by="admin@demo.test", request_id="demo-1", created_at=now() - timedelta(days=20)))  # fmt: skip
         db.add(
             User(
@@ -123,7 +117,7 @@ def demo():
                     {"speaker": "caller", "text": line},
                     {"speaker": "agent", "text": "अच्छा, मैं समझ रही हूँ।"},
                 ]
-            db.add(Lead(account_id=account.id, contact_id=contact.id, call_id=call_id, ended_at=at, phone=contact.phone,
+            db.add(Lead(agent="school", account_id=account.id, contact_id=contact.id, call_id=call_id, ended_at=at, phone=contact.phone,
                         duration_seconds=seconds, units=units, status=status, agent_status=status, score=score,
                         pain_point=pain, intent=intent, whatsapp_consent=consent,
                         whatsapp_number=contact.phone if consent else "", summary=summary, transcript=talk,

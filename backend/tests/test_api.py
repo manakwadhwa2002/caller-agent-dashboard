@@ -1,12 +1,14 @@
 import io
 from datetime import timedelta
 
+import pytest
 from conftest import PASSWORD, Client
 from openpyxl import Workbook, load_workbook
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
 from app import main
-from app.db import Contact, LoginSession, PhoneNumber, now
+from app.db import Contact, Job, LoginSession, PhoneNumber, now
 
 CALL = {
     "call_id": "c1", "ended_at": "2026-12-29T10:00:00+00:00", "caller": "919800000001", "duration_seconds": 61,
@@ -91,7 +93,7 @@ def test_logout_expiry_and_paused_account_end_access(db, account, admin):
 
 
 def test_new_account_must_choose_a_password(admin):
-    made = admin.post("/api/admin/accounts", json={"name": "C", "email": "C@x.test "}).json()
+    made = admin.post("/api/admin/accounts", json={"name": "C", "type": "office", "email": "C@x.test "}).json()
     client = Client(main.app).login("c@x.test", made["password"])
     assert client.get("/api/dashboard").status_code == 403
     old = client.headers["Authorization"]
@@ -101,8 +103,10 @@ def test_new_account_must_choose_a_password(admin):
     client.headers["Authorization"] = f"Bearer {reply.json()['token']}"
     assert old != client.headers["Authorization"]
     assert client.get("/api/dashboard").json()["balance"] == 0
-    assert admin.post("/api/admin/accounts", json={"name": "D", "email": "c@x.test"}).status_code == 400
-    assert admin.post("/api/admin/accounts", json={"name": "D", "email": "nope"}).status_code == 400
+    assert (
+        admin.post("/api/admin/accounts", json={"name": "D", "type": "office", "email": "c@x.test"}).status_code == 400
+    )
+    assert admin.post("/api/admin/accounts", json={"name": "D", "type": "office", "email": "nope"}).status_code == 400
 
 
 def test_only_our_website_may_read_replies(db):
@@ -246,55 +250,92 @@ def test_a_call_is_charged_once(account, agent, add, credit):
     add()
     assert agent.post("/api/agent/calls", json=CALL).json()["new"] is True
     assert agent.post("/api/agent/calls", json=CALL).json()["new"] is False
-    assert account.get("/api/dashboard").json()["balance"] == 48.5  # 61 seconds is 3 half minutes
-    assert account.get("/api/leads/1").json()["credits"] == 1.5
+    assert account.get("/api/dashboard").json()["balance"] == 97  # 61 seconds is 3 half minutes at ₹2 a minute
+    assert account.get("/api/leads/1").json()["credits"] == 3
 
 
-def test_a_call_goes_to_whoever_has_the_number(account, other, agent, admin, add, db):
+def ask(agent, ours="", phone="919800000001"):
+    reply = agent.get("/api/agent/caller", params={"call_id": "x", "phone": phone, "ours": ours}).json()
+    return reply["account"], reply["agent"], reply["parent_name"]
+
+
+def test_the_number_decides_the_account_and_the_agent(account, other, agent, admin, add, db):
     add(account_id=2, name="Known to B")
-    names = agent.get("/api/agent/caller", params={"call_id": "x", "phone": "919800000001"}).json()
-    assert (names["account"], names["parent_name"]) == (1, "")  # B knows them, but A has the number
+    assert ask(agent) == (1, "school", "")  # B knows them, but A has the number
     assert agent.post("/api/agent/calls", json=CALL).status_code == 200
     assert len(account.get("/api/leads").json()["rows"]) == 1 and other.get("/api/leads").json()["rows"] == []
 
-    # Moving the number and choosing another agent changes who talks, for the next call
-    assert admin.patch("/api/admin/accounts/2", json={"agent": "growth", "number": 1}).status_code == 200
-    names = agent.get("/api/agent/caller", params={"call_id": "x", "phone": "919800000001"}).json()
-    assert (names["account"], names["agent"], names["parent_name"]) == (2, "growth", "Known to B")
-    assert (account.get("/api/number").json()["phone"], other.get("/api/number").json()["phone"]) == (
-        "",
-        "+918000000001",
-    )
-    # A call that began before the move still belongs to A
-    agent.post("/api/agent/calls", json=CALL | {"call_id": "c2", "account": 1})
-    assert len(account.get("/api/leads").json()["rows"]) == 2
-
-    # Two numbers: the one they rang decides, and an unlinked one isn't answered
-    db.add(PhoneNumber(phone="+918000000002", account_id=1))
+    # One account, two numbers, a different agent on each
+    db.add(PhoneNumber(phone="+918000000002"))
     db.commit()
-    who = lambda ours: agent.get("/api/agent/caller", params={"call_id": "x", "ours": ours}).json()["account"]  # noqa: E731
-    assert (who("918000000001"), who("918000000002"), who("")) == (2, 1, None)
-    page = admin.patch("/api/admin/numbers/1", json={"account": 0}).json()
-    assert [n["account"] and n["account"]["name"] for n in page["numbers"]] == [None, "Account A"]
-    assert agent.get("/api/agent/caller", params={"call_id": "x", "ours": "918000000001"}).json()["agent"] == ""
+    page = admin.post("/api/admin/accounts/1/numbers", json={"number": 2, "agent": "growth"}).json()
+    assert [(n["phone"][-1], n["agent"]) for n in page["numbers"]] == [("1", "school"), ("2", "growth")]
+    assert page["free"] == []
+    assert ask(agent, "918000000001")[:2] == (1, "school") and ask(agent, "918000000002")[:2] == (1, "growth")
+    assert ask(agent)[1] == ""  # we weren't told which number, so don't guess
+    assert [f["key"] for f in account.get("/api/me").json()["kind"]["fields"]] == [
+        "child_name", "grade", "school_name", "admissions"]  # fmt: skip
+    agent.post(
+        "/api/agent/calls", json=CALL | {"call_id": "c2", "ours": "918000000002", "account": 1, "agent": "growth"}
+    )
+    assert account.get("/api/leads/2").json()["kind"]["key"] == "growth"
+    assert account.get("/api/leads/1").json()["kind"]["key"] == "school"
+
+    # Change the agent on a number, then unlink it and give it to B
+    one = "/api/admin/accounts/1/numbers/1"
+    assert admin.put(one, json={"number": 1, "agent": "growth"}).json()["numbers"][0]["agent"] == "growth"
+    page = admin.delete(one).json()
+    assert [n["id"] for n in page["free"]] == [1] and [n["id"] for n in page["numbers"]] == [2]
+    assert ask(agent, "918000000001") == (None, "", "")  # nobody answers it
     assert agent.post("/api/agent/calls", json=CALL | {"call_id": "c3", "ours": "918000000001"}).status_code == 409
+    assert admin.post("/api/admin/accounts/2/numbers", json={"number": 1, "agent": "growth"}).status_code == 200
+    assert ask(agent, "918000000001") == (2, "growth", "Known to B")
+    assert [n["phone"] for n in other.get("/api/numbers").json()] == ["+918000000001"]
+    # A call that began before the move still belongs to A
+    agent.post(
+        "/api/agent/calls", json=CALL | {"call_id": "c4", "ours": "918000000001", "account": 1, "agent": "school"}
+    )
+    assert account.get("/api/leads/3").json()["kind"]["key"] == "school"
 
 
-def test_linking_rules(account, admin):
+def test_linking_rules(account, admin, db):
+    db.add_all([PhoneNumber(phone="+918000000002"), PhoneNumber(phone="+918000000003", ready=False)])
+    db.commit()
+    mine, theirs = "/api/admin/accounts/1/numbers", "/api/admin/accounts/2/numbers"
     assert account.get("/api/admin/links").status_code == 404
-    assert admin.patch("/api/admin/accounts/1", json={"number": 9}).status_code == 404
-    assert admin.patch("/api/admin/numbers/9", json={"account": 1}).status_code == 404
-    # An agent that can't talk yet gives up the number and calling
-    row = admin.patch("/api/admin/accounts/1", json={"agent": "office"}).json()
-    assert (row["number"], row["can_call"], row["kind"]["key"]) == (None, False, "office")
-    assert admin.patch("/api/admin/accounts/1", json={"number": 1}).status_code == 400
-    assert admin.patch("/api/admin/numbers/1", json={"account": 1}).status_code == 400
-    assert admin.patch("/api/admin/accounts/1", json={"active": True}).json()["number"] is None
-    made = admin.post(
-        "/api/admin/accounts", json={"name": "C", "kind": "growth", "email": "c@x.test", "number": 1}
-    ).json()
-    assert admin.get(f"/api/admin/accounts/{made['id']}").json()["number"]["phone"] == "+918000000001"
+    assert account.post(mine, json={"number": 2, "agent": "school"}).status_code == 404
+    assert admin.post(theirs, json={"number": 1, "agent": "school"}).status_code == 409  # A has it
+    assert admin.post(mine, json={"number": 1, "agent": "growth"}).status_code == 409
+    assert admin.post(mine, json={"number": 9, "agent": "school"}).status_code == 404
+    assert admin.post(mine, json={"number": 3, "agent": "school"}).status_code == 400  # not set up in Plivo
+    assert admin.post(mine, json={"number": 2, "agent": "office"}).status_code == 422  # a type, not an agent
+    assert admin.post(mine, json={"number": 2}).status_code == 422  # a number always has an agent
+    assert admin.delete(theirs + "/1").status_code == 404
+    assert admin.put(theirs + "/1", json={"number": 1, "agent": "school"}).status_code == 404
+    # A refused swap changes nothing, and a good one frees the old number
+    assert admin.put(mine + "/1", json={"number": 3, "agent": "school"}).status_code == 400
+    assert [n["id"] for n in admin.get("/api/admin/accounts/1").json()["numbers"]] == [1]
+    page = admin.put(mine + "/1", json={"number": 2, "agent": "growth"}).json()
+    assert [(n["id"], n["agent"]) for n in page["numbers"]] == [(2, "growth")] and page["free"][0]["id"] == 1
+    # With no numbers left, the form is the one for its type
+    page = admin.delete(mine + "/2").json()
+    assert page["numbers"] == [] and page["type"] == "School" and page["kind"]["fields"][0]["key"] == "child_name"
+    assert (
+        admin.post("/api/admin/accounts", json={"name": "Z", "type": "growth", "email": "z@x.test"}).status_code == 422
+    )
+    made = admin.post("/api/admin/accounts", json={"name": "C", "type": "office", "email": "c@x.test"}).json()
+    fresh = admin.get(f"/api/admin/accounts/{made['id']}").json()
+    assert fresh["numbers"] == [] and fresh["type"] == "Office"
     assert admin.post("/api/admin/numbers/refresh").status_code == 503  # no Plivo login here
+
+
+def test_details_of_another_agent_are_kept(account, admin, add, db):
+    row = add(details={"child_name": "Aarav"})
+    admin.put("/api/admin/accounts/1/numbers/1", json={"number": 1, "agent": "growth"})
+    form = {"name": "Asha", "details": {"school_name": "Green Valley"}, "agreed": True}
+    assert account.patch(f"/api/contacts/{row.id}", json=form).status_code == 200
+    db.refresh(row)
+    assert row.details == {"child_name": "Aarav", "school_name": "Green Valley"}
 
 
 def test_asking_not_to_be_called_sticks(account, agent, add, db):
@@ -318,7 +359,7 @@ def test_agent_gets_names(agent, add):
 
 def test_wallet(admin, account):
     url = "/api/admin/accounts/1/wallet"
-    add = {"form_id": "form-0001", "action": "add", "credits": 100, "rupees": 5000, "reference": "UPI1"}
+    add = {"form_id": "form-0001", "action": "add", "credits": 100}
     assert admin.post(url, json=add).json() == {"balance": 100}
     assert admin.post(url, json=add).json() == {"balance": 100}  # double click
     take = {"form_id": "form-0002", "action": "remove", "credits": 101, "note": "Mistake"}
@@ -326,16 +367,10 @@ def test_wallet(admin, account):
     assert admin.post(url, json=take | {"credits": 1, "note": ""}).status_code == 400
     assert admin.post(url, json=take | {"credits": 1}).json() == {"balance": 99}
     assert admin.post(url, json=add | {"form_id": "form-0003", "credits": -5}).status_code == 422
-    plan = admin.post("/api/admin/plans", json={"name": "Gold", "rupees": 900, "credits": 50}).json()[0]
-    buy = {"form_id": "form-0004", "action": "plan", "plan": plan["id"]}
-    assert admin.post(url, json=buy).json() == {"balance": 149}
     seen = account.get("/api/wallet").json()
-    assert seen["balance"] == 149 and len(seen["rows"]) == 3 and "by" not in seen["rows"][0]
-    admin.post(f"/api/admin/plans/{plan['id']}/toggle")
-    assert account.get("/api/wallet").json()["plans"] == []
-    assert admin.post(url, json=buy | {"form_id": "form-0005"}).status_code == 400
+    assert seen["balance"] == 99 and len(seen["rows"]) == 2 and "by" not in seen["rows"][0]
     over = admin.get("/api/admin/overview").json()
-    assert (over["received"], over["held"]) == (5900, 149)
+    assert (over["added"], over["held"]) == (100, 99)
 
 
 def test_reset_password_logs_the_account_out(admin, account):
@@ -374,8 +409,8 @@ def test_marking_agreed(account, other, add, db):
     assert account.get("/api/contacts").json()["fresh"] == 1
 
 
-def test_each_type_has_its_own_template(admin):
-    made = admin.post("/api/admin/accounts", json={"name": "O", "kind": "office", "email": "o@x.test"}).json()
+def test_a_type_has_a_form_until_a_number_is_linked(admin):
+    made = admin.post("/api/admin/accounts", json={"name": "O", "type": "office", "email": "o@x.test"}).json()
     client = Client(main.app).login("o@x.test", made["password"])
     reply = client.post("/api/password", json={"current": made["password"], "new": "a longer one"}).json()
     client.headers["Authorization"] = f"Bearer {reply['token']}"
@@ -388,8 +423,77 @@ def test_each_type_has_its_own_template(admin):
     assert contact["details"] == {"company": "Acme", "purpose": "Visit"} and not contact["agreed"]
     down = load_workbook(io.BytesIO(client.get("/api/leads/download").content))
     assert "Company" in [c.value for c in down.active[1]]
-    # The voice agent only has a school script, so an office account can't call yet.
-    on = {"active": True, "can_call": True}
-    assert admin.patch(f"/api/admin/accounts/{made['id']}", json=on).status_code == 400
-    assert client.post("/api/calls/start", json={"everyone": True}).status_code == 400
-    assert admin.post("/api/admin/accounts", json={"name": "Z", "kind": "zoo", "email": "z@x.test"}).status_code == 422
+
+
+def test_every_wallet_change_is_audited(db, account, admin, agent, credit):
+    url = "/api/admin/accounts/1/wallet"
+    admin.post(url, json={"form_id": "form-0001", "action": "add", "credits": 50})
+    admin.post(url, json={"form_id": "form-0001", "action": "add", "credits": 50})  # double click
+    admin.post(url, json={"form_id": "form-0002", "action": "remove", "credits": 10, "note": "Mistake"})
+    agent.post("/api/agent/calls", json=CALL)
+    # By hand, straight in the database
+    with main.engine.begin() as sql:
+        sql.execute(text("SET LOCAL application_name = 'psql'"))
+        sql.execute(text("UPDATE app.wallet_entries SET units = 6000 WHERE kind = 'topup'"))
+        sql.execute(text("DELETE FROM app.wallet_entries WHERE kind = 'call'"))
+    rows = admin.get("/api/admin/recharge").json()["rows"][::-1]
+    assert [(r["action"], r["kind"], r["credits"], r["after"], r["by"], r["source"]) for r in rows] == [
+        ("INSERT", "topup", 50, 50, "admin@x.test", "dashboard"),
+        ("INSERT", "adjustment", -10, 40, "admin@x.test", "dashboard"),
+        ("INSERT", "call", -3, 37, "call agent", "dashboard"),
+        ("UPDATE", "topup", 10, 47, "admin@x.test", "psql"),
+        ("DELETE", "call", 3, 50, "call agent", "psql"),
+    ]
+    assert account.get("/api/wallet").json()["balance"] == 50
+    for change in ("DELETE FROM app.wallet_audit", "UPDATE app.wallet_audit SET change = 0"):
+        with pytest.raises(DBAPIError), main.engine.begin() as sql:
+            sql.execute(text(change))
+    assert account.get("/api/admin/recharge").status_code == 404
+
+
+def delete_account(client, name, account_id=1):
+    return client.request("DELETE", f"/api/admin/accounts/{account_id}", json={"name": name})
+
+
+def test_deleting_an_account(db, account, other, admin, agent, add, credit):
+    credit(20)
+    add()
+    add(account_id=2)
+    agent.post("/api/agent/calls", json=CALL)
+    assert delete_account(admin, "Account B").status_code == 400  # not its name
+    assert delete_account(other, "Account A").status_code == 404
+    busy = Job(account_id=1, phone="+919800000001", status="calling")
+    db.add(busy)
+    db.commit()
+    assert delete_account(admin, "Account A").status_code == 409
+    db.delete(busy)
+    db.commit()
+
+    assert delete_account(admin, "account a").status_code == 200
+    assert account.get("/api/me").status_code == 401
+    page = admin.get("/api/admin/recharge").json()
+    assert [a["name"] for a in page["accounts"]] == ["Account B"]
+    last = page["rows"][0]  # one line for the whole account, and the earlier ones stay
+    assert (last["action"], last["credits"], last["after"], last["by"]) == ("CLOSED", -17, 0, "admin@x.test")
+    assert len(page["rows"]) == 3
+    # Its number is free, nobody answers it, and B is untouched
+    assert admin.get("/api/admin/accounts/2").json()["free"][0]["phone"] == "+918000000001"
+    assert ask(agent) == (None, "", "")
+    assert len(other.get("/api/contacts").json()["rows"]) == 1
+
+
+def test_disabling_an_account(account, admin, agent):
+    url = "/api/admin/accounts/1"
+    admin.patch(url, json={"active": False})
+    assert ask(agent)[1] == "" and account.get("/api/me").status_code == 401  # no calls answered, no login
+    admin.patch(url, json={"active": True})
+    assert ask(agent)[1] == "school"
+    assert admin.get(url).json()["numbers"][0]["agent"] == "school"  # its number stayed
+
+
+def test_the_website_may_use_every_method(admin):
+    """Browsers ask first. Tests that skip this miss a method the website isn't allowed to send."""
+    methods = {method for route in main.app.routes for method in getattr(route, "methods", None) or ()}
+    for method in methods - {"HEAD", "OPTIONS"}:
+        ask = {"Origin": "http://site.test", "Access-Control-Request-Method": method}
+        assert admin.options("/api/me", headers=ask).status_code == 200, method

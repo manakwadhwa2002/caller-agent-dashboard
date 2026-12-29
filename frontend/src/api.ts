@@ -102,14 +102,16 @@ export function useAction() {
 }
 
 export type User = { email: string; admin: boolean; must_change_password: boolean; account: string | null; kind: Kind | null };
+/** The words and contact form for an account, or for one agent. */
 export type Kind = {
-  key: string; label: string; person: string; people: string; name_label: string; has_script: boolean;
-  about: string; voice: string; concerns: string[]; makes_plan: boolean;
+  label: string; person: string; people: string; name_label: string; concerns: string[]; makes_plan: boolean;
   fields: { key: string; label: string; limit: number }[];
 };
+/** What talks on a phone number. */
+export type Agent = Kind & { key: string; about: string; voice: string };
 export type Status = "hot" | "warm" | "cold" | "needs_review";
 export type Lead = {
-  id: number; ended_at: string; phone: string; status: Status; score: number; intent: string; concern: string;
+  id: number; agent: string; ended_at: string; phone: string; status: Status; score: number; intent: string; concern: string;
   summary: string; name: string; details: Record<string, string>; seconds: number; followed_up: boolean;
   can_call: boolean; agreed: boolean; can_whatsapp: boolean; messaged?: boolean;
 };
@@ -117,6 +119,7 @@ export type Lead = {
 export type FollowUpInfo = { calling: Calling; balance: number; whatsapp: boolean; plans: boolean };
 export type GrowthPlan = { school: string; admissions: number; fee: number };
 export type FullLead = Lead & {
+  kind: Kind;
   rationale: string; next_step: { title: string; how: string }; channel: string;
   contact_notes: string; whatsapp: string; do_not_contact: boolean; agent_status: Status;
   credits: number; note: string; transcript: { speaker: "agent" | "caller"; text: string }[];
@@ -126,23 +129,23 @@ export type Contact = {
   id: number; name: string; phone: string; details: Record<string, string>; notes: string; agreed: boolean;
   do_not_contact: boolean; call_state: string; last_called_at: string | null;
 };
-export type Calling = { on: boolean; off_because: string; number: string; open_now: boolean; start_hour: number; end_hour: number };
+/** rate is credits a minute. one_at_a_time: credits are low, so no bulk calls. */
+export type Calling = { rate: number; one_at_a_time: boolean; on: boolean; off_because: string; numbers: PhoneNumber[]; open_now: boolean; start_hour: number; end_hour: number };
 export type Entry = {
-  id: number; at: string; kind: "topup" | "adjustment" | "call"; credits: number; rupees: number;
-  note: string; reference: string; by?: string;
+  id: number; at: string; kind: "topup" | "adjustment" | "call"; credits: number;
+  note: string; by?: string;
 };
-export type Plan = { id: number; name: string; rupees: number; credits: number; active: boolean };
 export type Account = {
-  id: number; name: string; kind: Kind; contact_name: string; phone: string; active: boolean; can_call: boolean;
-  number: { id: number; phone: string } | null; since: string;
+  id: number; name: string; type: string; numbers: PhoneNumber[]; contact_name: string; phone: string; active: boolean; can_call: boolean;
+  since: string;
 };
-/** One of our phone numbers and the account it is linked to. */
-export type PhoneNumber = { id: number; phone: string; ready: boolean; account: { id: number; name: string; agent: string } | null };
+/** One of our phone numbers. Once linked to an account it has one agent; label and about describe it. */
+export type PhoneNumber = { id: number; phone: string; ready: boolean; agent: string; label: string; about: string };
 export type Links = {
-  numbers: PhoneNumber[]; agents: (Kind & { accounts: string[] })[];
-  accounts: { id: number; name: string; agent: string }[]; can_refresh: boolean;
+  numbers: (PhoneNumber & { account: { id: number; name: string } | null })[];
+  agents: (Agent & { accounts: string[] })[]; can_refresh: boolean;
 };
 
-/** The logged-in account's type: its words and its own contact fields. */
+/** The logged-in account's words and its own contact fields. */
 export const KindContext = createContext<Kind | null>(null);
 export const useKind = () => useContext(KindContext)!;

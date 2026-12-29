@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { download, useAction, useLoad, type Entry, type Lead, type FollowUpInfo, type Plan, type Status, useKind } from "./api";
-import { CONCERN, Empty, Heat, INTENT, length, Loading, Notice, num, Pager, plural, rupees, STATUS, WalletRows, when, Score } from "./ui";
+import { download, useAction, useLoad, type Entry, type Lead, type FollowUpInfo, type Status, useKind } from "./api";
+import { CONCERN, Empty, Heat, INTENT, length, Loading, Notice, num, Pager, plural, STATUS, WalletRows, when, Score } from "./ui";
 import { FollowUp } from "./FollowUp";
 import { LeadPanel } from "./LeadPanel";
 import { Wave } from "./Wave";
@@ -43,7 +43,7 @@ export function Dashboard() {
         <li className="hot"><Link to="/leads?status=hot"><span>Hot leads</span><b>{num(data.counts.hot)}</b><small>{data.waiting.length ? `${num(data.waiting.length)}${data.waiting.length === 6 ? " or more" : ""} to follow up` : "All followed up"}</small></Link></li>
         <li><Link to="/leads"><span>Calls</span><b>{num(total)}</b><small>{num(data.counts.warm)} warm, {num(data.counts.cold)} cold</small></Link></li>
         <li><Link to="/contacts?state=new"><span>Ready to call</span><b>{num(data.to_call)}</b><small>of {plural(data.contacts, "contact")}</small></Link></li>
-        <li className="mint"><Link to="/wallet"><span>Credits left</span><b>{num(data.balance)}</b><small>{data.balance <= 0 ? "Top up to keep calling" : `About ${plural(Math.floor(data.balance), "minute")} of calls`}</small></Link></li>
+        <li className="mint"><Link to="/wallet"><span>Credits left</span><b>{num(data.balance)}</b><small>{data.balance < 5 ? "Top up to call" : data.balance < 10 ? "Running low: one call at a time" : "1 credit is ₹1"}</small></Link></li>
       </ul>
       {total ? <section className="card"><div className="head"><h2>Recent calls</h2></div><Wave leads={data.recent} /></section> : (
         <Empty title="No calls yet">
@@ -151,14 +151,12 @@ export function Leads() {
 
 export function Wallet() {
   const f = useFilters();
-  const { data, error, reload } = useLoad<{ rows: Entry[]; more: boolean; balance: number; plans: Plan[] }>(`/wallet?${f.query}`);
+  const { data, error, reload } = useLoad<{ rows: Entry[]; more: boolean; balance: number; used: number; rate: number; browser_rate: number }>(`/wallet?${f.query}`);
   if (!data) return <Loading error={error} retry={reload} />;
   return (
     <>
       <div className="title"><h1>Wallet</h1></div>
-      <div className="card mint balance"><span>Credits left</span><b>{num(data.balance)}</b><small>1 credit is 1 minute of talking, counted in half minutes</small></div>
-      {data.plans.length > 0 && <section className="card"><div className="head"><h2>Plans</h2><span className="dim">Contact us to top up</span></div>
-        <ul className="plans">{data.plans.map((p) => <li key={p.id}><h3>{p.name}</h3><b>{rupees(p.rupees)}</b><span>{plural(p.credits, "credit")}</span></li>)}</ul></section>}
+      <div className="card mint balance"><span>Credits left</span><b>{num(data.balance)}</b><small>1 credit is ₹1. Phone calls use {num(data.rate)} a minute and browser calls {num(data.browser_rate)}, counted in half minutes. {num(data.used)} used this month.</small></div>
       <section className="card"><div className="head"><h2>History</h2></div><WalletRows rows={data.rows} /></section>
       <Pager p={f.p} more={data.more} go={(p) => f.set({ p: String(p) })} />
     </>

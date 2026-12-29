@@ -11,7 +11,7 @@ from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import func, select
 
 from app import calling, growth_plan, mailer, main, whatsapp
-from app.db import Account, Contact, Entry, Job, Lead, LoginFailure, Message, PasswordLink, Talk, now
+from app.db import Contact, Entry, Job, Lead, LoginFailure, Message, PasswordLink, PhoneNumber, Talk, now
 
 FORM = "form-0001"
 
@@ -171,7 +171,7 @@ def test_template_message_has_the_shape_meta_wants(monkeypatch):
 @pytest.fixture
 def growth(db, monkeypatch, tmp_path):
     """Account A sells growth plans. A blank page stands in for the private design."""
-    db.get(Account, 1).kind = "growth"
+    db.scalar(select(PhoneNumber)).agent = "growth"
     db.commit()
     blank = Canvas(str(tmp_path / "design.pdf"), pagesize=(810, 1146))
     blank.showPage()
@@ -224,7 +224,7 @@ def test_unfinished_plan_is_not_sent(account, agent, growth, meta):
 def test_plan_needs_whatsapp_consent_and_the_right_account_type(db, account, agent, growth, meta, lead):
     agent.post("/api/agent/calls", json=finished(whatsapp_consent=False))
     assert account.post("/api/leads/1/plan/send", json={"form_id": FORM}).status_code == 400
-    db.get(Account, 1).kind = "school"
+    db.scalar(select(Lead)).agent = "school"
     db.commit()
     assert account.get("/api/leads/1/plan.pdf").status_code == 404
     assert account.get("/api/leads/1").json()["plan"] is None
@@ -286,7 +286,7 @@ def test_reset_emails_are_limited(db, outbox):
 
 
 def test_new_account_gets_an_email(admin, outbox):
-    made = admin.post("/api/admin/accounts", json={"name": "C", "email": "c@x.test"}).json()
+    made = admin.post("/api/admin/accounts", json={"type": "school", "name": "C", "email": "c@x.test"}).json()
     assert made["password"] == "" and "login is ready" in outbox[0]["Subject"]
     client = Client(main.app)
     client.post("/api/password/reset", json={"token": token_in(outbox[0]), "new": "a longer one"})
@@ -303,25 +303,25 @@ def test_password_link_needs_email_set_up(admin):
 
 
 def test_browser_call(db, account, agent, credit):
-    assert account.post("/api/talk").status_code == 400  # empty wallet
-    credit(4)
-    begun = account.post("/api/talk").json()
+    assert account.post("/api/talk", json={"agent": "school"}).status_code == 400  # empty wallet
+    credit(6)
+    begun = account.post("/api/talk", json={"agent": "school"}).json()
     assert begun["url"] == "wss://agent.test/talk"
     claimed = agent.post("/api/agent/talk", json={"token": begun["token"]}).json()
-    assert (claimed["agent"], claimed["seconds"]) == ("school", 120)  # no longer than the credits last
+    assert (claimed["agent"], claimed["seconds"]) == ("school", 240)  # no longer than the credits last
     assert agent.post("/api/agent/talk", json={"token": begun["token"]}).status_code == 404
     call = {"call_id": claimed["call_id"], "ended_at": "2026-12-29T10:00:00Z", "status": "warm",
             "duration_seconds": 61, "transcript": [{"speaker": "caller", "text": "hello"}]}  # fmt: skip
     agent.post("/api/agent/calls", json=call)
     assert account.get("/api/leads/1").json()["channel"] == "Browser call"
-    assert db.scalar(select(Entry.units).where(Entry.kind == "call")) == -3
+    assert db.scalar(select(Entry.units).where(Entry.kind == "call")) == -225
 
 
 def test_browser_pass_expires_and_is_limited(db, account, agent, credit):
     credit()
-    token = account.post("/api/talk").json()["token"]
+    token = account.post("/api/talk", json={"agent": "school"}).json()["token"]
     db.scalar(select(Talk)).created_at = now() - timedelta(minutes=2)
     db.commit()
     assert agent.post("/api/agent/talk", json={"token": token}).status_code == 404
-    codes = [account.post("/api/talk").status_code for _ in range(10)]
+    codes = [account.post("/api/talk", json={"agent": "school"}).status_code for _ in range(10)]
     assert codes == [200] * 9 + [429]

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, download, useAction, useKind, useLoad, type Calling, type Contact } from "./api";
 import { SearchBox, useFilters } from "./Client";
-import { CALL_STATE, callHours, Confirm, Empty, Loading, Notice, num, Pager, plural, when } from "./ui";
+import { CALL_STATE, callHours, Confirm, Empty, Loading, Notice, num, Pager, plural, when, CallFrom } from "./ui";
 
 type UploadRow = { id: number; at: string; filename: string; added: number; updated: number; skipped: number };
 type Data = {
@@ -57,6 +57,7 @@ function ContactForm({ contact, onSaved, onClose }: { contact?: Contact; onSaved
 
 export function Contacts() {
   const kind = useKind();
+  const [number, setNumber] = useState(0);
   const f = useFilters();
   const { data, error, reload, stale } = useLoad<Data>(`/contacts?${f.query}`, (d) => (d.states.queued || d.states.calling ? 5_000 : undefined));
   const [picked, setPicked] = useState<Set<number>>(new Set());
@@ -92,13 +93,17 @@ export function Contacts() {
   const unsure = chosen.length - callable;
   const waiting = data.states.queued ?? 0;
   const live = data.states.calling ?? 0;
+  const numbers = data.calling.numbers;
+  const from = numbers.some((n) => n.id === number) ? number : numbers[0]?.id ?? 0;
   const all = Object.values(data.states).reduce((a, b) => a + b, 0);
-  const blocked = !data.calling.on ? data.calling.off_because
-    : data.balance <= 0 ? "Your wallet is empty. Top up to start calling." : "";
+  const blocked = data.calling.off_because;
+  const single = data.calling.one_at_a_time; // credits are low
+  const oneOnly = "Below 10 credits you can call one person at a time";
+  const inLine = waiting + live > 0;
 
   const confirmed = () => act.run(async () => {
     if (ask === "picked" || ask === "everyone") {
-      const { queued } = await api<{ queued: number }>("/calls/start", "POST", ask === "everyone" ? { everyone: true } : { contacts: [...picked] });
+      const { queued } = await api<{ queued: number }>("/calls/start", "POST", { ...(ask === "everyone" ? { everyone: true } : { contacts: [...picked] }), number: from });
       setSaid(queued ? `${plural(queued, "call")} lined up.` : "Nobody new to call.");
       setPicked(new Set());
     } else if (ask === "agreed") {
@@ -133,7 +138,7 @@ export function Contacts() {
         onDrop={(e) => { e.preventDefault(); setOver(false); void sendFile(e.dataTransfer.files[0]); }}>
         <div><h2>Have a list? Upload it from Excel</h2><p>Fill in our template and drop it here. Only the phone number is required.</p></div>
         <div className="row">
-          <button disabled={act.busy} onClick={() => act.run(() => download("/contacts/template", `${kind.key}-contacts-template.xlsx`))}>Download template</button>
+          <button disabled={act.busy} onClick={() => act.run(() => download("/contacts/template", "contacts-template.xlsx"))}>Download template</button>
           <input ref={file} id="file" className="sr" type="file" accept=".xlsx" onChange={(e) => void sendFile(e.target.files?.[0])} />
           <label htmlFor="file" className="button light">{upload.busy ? "Reading…" : "Choose file"}</label>
         </div>
@@ -156,11 +161,11 @@ export function Contacts() {
           {waiting + live > 0 ? <>
             <p><b>{live ? `Calling ${num(live)} now` : "Waiting to call"}</b>{waiting > 0 && `, ${num(waiting)} in line`}{!data.calling.open_now && `. Calls run ${callHours(data.calling)}.`}</p>
             {waiting > 0 && <button disabled={act.busy} onClick={() => act.run(async () => { await api("/calls/cancel", "POST"); setSaid("The line is cleared."); await reload(); })}>Clear the line</button>}
-          </> : <p>{blocked || <><b>{num(data.fresh)}</b> ready to call. Calls run {callHours(data.calling)}.</>}</p>}
+          </> : <p>{blocked || <><b>{num(data.fresh)}</b> ready to call. Calls run {callHours(data.calling)}.{single && ` ${oneOnly}.`}</>}</p>}
           <div className="row">
             {unsure > 0 && <button onClick={() => setAsk("agreed")}>Mark as agreed ({unsure})</button>}
-            <button disabled={!!blocked || !callable} onClick={() => setAsk("picked")}>Call selected{callable > 0 && ` (${callable})`}</button>
-            <button className="light" disabled={!!blocked || !data.fresh} onClick={() => setAsk("everyone")}>Call all new</button>
+            <button title={single ? oneOnly : ""} disabled={!!blocked || !callable || (single && (callable > 1 || inLine))} onClick={() => setAsk("picked")}>Call selected{callable > 0 && ` (${callable})`}</button>
+            <button className="light" title={single ? oneOnly : ""} disabled={!!blocked || !data.fresh || (single && (data.fresh > 1 || inLine))} onClick={() => setAsk("everyone")}>Call all new</button>
           </div>
         </div>
         <div className="filters">
@@ -205,8 +210,9 @@ export function Contacts() {
         onSaved={async (text, close) => { setSaid(text); if (close) setForm(null); await reload(); }} />}
       <Confirm open={!!ask} title={title} action={action} busy={act.busy} error={ask ? act.error : ""} onYes={confirmed} onNo={() => { setAsk(null); act.setError(""); }}>
         {(ask === "picked" || ask === "everyone") && <>
-          <p>The agent will phone them one after another{data.calling.open_now ? ", starting now" : `, from ${callHours(data.calling)}`}. Each minute of talking uses 1 credit.</p>
-          <p>You have {plural(data.balance, "credit")}. Calling pauses when they run out.</p></>}
+          <CallFrom numbers={numbers} value={from} onChange={setNumber} />
+          <p>The agent will phone them one after another{data.calling.open_now ? ", starting now" : `, from ${callHours(data.calling)}`}. Each minute of talking uses {plural(data.calling.rate, "credit")}.</p>
+          <p>You have {plural(data.balance, "credit")}. Below 10, calls go one at a time. Below 5, they stop.</p></>}
         {ask === "agreed" && <p>Only say yes if they asked for a call or agreed to one. Calling people who didn't agree can get the phone number blocked.</p>}
         {ask && typeof ask === "object" && "undo" in ask && <p>Contacts first added by {ask.undo.filename} are removed. Anyone already called or in line stays, and updated details aren't changed back.</p>}
         {ask && typeof ask === "object" && "remove" in ask && <p>{ask.remove.name || ask.remove.phone} is removed from your contacts. Past calls stay in Leads.</p>}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import type { Calling, Entry, Status } from "./api";
+import type { Calling, Entry, PhoneNumber, Status } from "./api";
 
 export const STATUS: Record<Status, string> = { hot: "Hot", warm: "Warm", cold: "Cold", needs_review: "Check" };
 export const INTENT: Record<string, string> = {
@@ -21,7 +21,6 @@ const dateOnly = new Intl.DateTimeFormat("en-IN", { ...IST, day: "numeric", mont
 export const when = (iso: string | null) => (iso ? dateTime.format(new Date(iso)) : "Never");
 export const day = (iso: string) => dateOnly.format(new Date(iso));
 export const num = (n: number) => n.toLocaleString("en-IN");
-export const rupees = (n: number) => `₹${num(n)}`;
 export const length = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
 const hour = (h: number) => `${h % 12 || 12} ${h < 12 ? "am" : "pm"}`;
@@ -29,6 +28,12 @@ export const callHours = (c: Calling) => `${hour(c.start_hour)} to ${hour(c.end_
 
 export function Heat({ status }: { status: Status }) {
   return <span className={`heat ${status}`}><i aria-hidden="true" />{STATUS[status]}</span>;
+}
+
+/** Which of our numbers calls, and so which agent. Shown only when there is a choice. */
+export function CallFrom({ numbers, value, onChange }: { numbers: PhoneNumber[]; value: number; onChange: (id: number) => void }) {
+  if (numbers.length < 2) return null;
+  return <label>Agent that calls<select value={value} onChange={(e) => onChange(Number(e.target.value))}>{numbers.map((n) => <option key={n.id} value={n.id}>{n.label}, from {n.phone}</option>)}</select></label>;
 }
 
 const BARS = [14, 30, 52, 26, 70, 96, 44, 82, 60, 100, 38, 74, 50, 88, 34, 62, 24, 46, 18, 32];
@@ -102,19 +107,18 @@ export function Confirm({ open, title, children, action, busy, error, onYes, onN
 }
 
 export function WalletRows({ rows, admin = false }: { rows: Entry[]; admin?: boolean }) {
-  if (!rows.length) return <Empty title="No credits yet"><p>Top-ups and calls will be listed here.</p></Empty>;
-  const kind = { topup: "Top-up", adjustment: "Correction", call: "Call" };
+  if (!rows.length) return <Empty title="No credits yet"><p>Recharges and calls will be listed here.</p></Empty>;
+  const kind = { topup: "Recharge", adjustment: "Correction", call: "Call" };
   return (
     <table>
-      <thead><tr><th>Date</th><th>Type</th><th>Details</th>{admin && <th>By</th>}<th className="n">Paid</th><th className="n">Credits</th></tr></thead>
+      <thead><tr><th>Date</th><th>Type</th><th>Details</th>{admin && <th>By</th>}<th className="n">Credits</th></tr></thead>
       <tbody>
         {rows.map((e) => (
           <tr key={e.id}>
             <td data-label="Date">{when(e.at)}</td>
             <td data-label="Type">{kind[e.kind]}</td>
-            <td data-label="Details">{[e.note, e.reference && `Ref ${e.reference}`].filter(Boolean).join(" · ") || "–"}</td>
+            <td data-label="Details">{e.note || "–"}</td>
             {admin && <td data-label="By">{e.by}</td>}
-            <td data-label="Paid" className="n">{e.rupees ? rupees(e.rupees) : "–"}</td>
             <td data-label="Credits" className="n strong">{e.credits > 0 ? "+" : "−"}{num(Math.abs(e.credits))}</td>
           </tr>
         ))}

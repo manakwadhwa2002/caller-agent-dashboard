@@ -20,7 +20,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from .db import Account, Contact, Job, Lead, Lease, balance, charge_call, now, number_of
+from .db import NO_CALLS, ONE_AT_A_TIME, Account, Contact, Job, Lead, Lease, PhoneNumber, balance, charge_call, now
 
 log = logging.getLogger("calling")
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -132,17 +132,23 @@ def callable_contacts(account_id: int):
     )
 
 
-def line_up(db: Session, account_id: int, contacts: list[Contact], who: str) -> int:
+def line_up(db: Session, number: PhoneNumber, contacts: list[Contact], who: str) -> int:
+    """Calls these people from one of the account's numbers, with that number's agent."""
     for contact in contacts:
-        db.add(Job(account_id=account_id, contact_id=contact.id, phone=contact.phone, requested_by=who))
+        db.add(
+            Job(account_id=number.account_id, contact_id=contact.id, number_id=number.id, phone=contact.phone,
+                requested_by=who)
+        )  # fmt: skip
         contact.call_state = "queued"
     return len(contacts)
 
 
-def cancel_queued(db: Session, account_id: int, contact_id: int | None = None) -> int:
+def cancel_queued(db: Session, account_id: int, contact_id: int | None = None, number_id: int | None = None) -> int:
     query = select(Job).where(Job.account_id == account_id, Job.status == "queued")
     if contact_id:
         query = query.where(Job.contact_id == contact_id)
+    if number_id:
+        query = query.where(Job.number_id == number_id)
     jobs = db.scalars(query).all()
     for job in jobs:
         _finish(db, job, "cancelled")
@@ -203,8 +209,15 @@ def _next_job(db: Session, settings: Settings) -> tuple[Job, str] | None:
         if not contact or contact.do_not_contact or not contact.agreed:
             _finish(db, job, "cancelled", "This parent can no longer be called.")
             continue
-        ours = number_of(db, account.id)
-        if account.active and account.can_call and ours and balance(db, account.id) > 0:
+        ours = db.get(PhoneNumber, job.number_id) if job.number_id else None
+        if not ours or ours.account_id != job.account_id:
+            _finish(db, job, "cancelled", "The phone number for this call was removed.")
+            continue
+        left = balance(db, account.id)
+        busy = select(Job.id).where(Job.account_id == account.id, Job.status == "calling").limit(1)
+        if left < NO_CALLS or (left < ONE_AT_A_TIME and db.scalar(busy)):
+            continue  # stays in line until there are more credits
+        if account.active and account.can_call:
             return job, ours.phone
     return None
 

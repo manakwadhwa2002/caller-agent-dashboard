@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, useAction, useKind, useLoad, type FollowUpInfo, type FullLead, type Status } from "./api";
+import { api, useAction, useLoad, type FollowUpInfo, type FullLead, type Status } from "./api";
 import { FollowUp } from "./FollowUp";
 import { GrowthPlan } from "./GrowthPlan";
 import { CONCERN, Heat, INTENT, length, Loading, Notice, plural, Score, STATUS, when } from "./ui";
@@ -21,8 +21,8 @@ export function LeadPanel({ id, info, onClose, onChanged }: { id: string; info?:
 }
 
 function Lead({ first, info, close, onChanged }: { first: FullLead; info?: FollowUpInfo; close: () => void; onChanged: () => void }) {
-  const kind = useKind();
   const [lead, setLead] = useState(first);
+  const { kind } = lead; // the agent that took this call
   const [form, setForm] = useState({ status: lead.status, note: lead.note, followed_up: lead.followed_up, intent: lead.intent, concern: lead.concern });
   const [filter, setFilter] = useState("");
   const [copied, setCopied] = useState(false);

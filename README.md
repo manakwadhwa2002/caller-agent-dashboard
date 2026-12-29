@@ -37,7 +37,12 @@ The tests use a pretend Plivo, so they never call anyone.
 
 ## Credits
 
-1 credit is 1 minute of talking, charged per started half minute. For calls we place, the length comes from
+1 credit is 1 rupee. Calls take `RUPEES_PER_MINUTE` (2) on the phone and `BROWSER_RUPEES_PER_MINUTE` (1.5) in the
+browser, for every started half minute, and each is listed in the wallet history. All accounts share one Sarvam
+and one Plivo account; these deductions are what separates them. An admin adds credits under **Recharge**. The table `app.wallet_audit` records every change to a wallet, with the
+balance after it. Postgres writes it with a trigger, so changes made by hand are there too, and it can't be edited.
+Below 10 credits an account can make one call at a
+time, and below 5 none. Incoming calls are still answered. For calls we place, the length comes from
 Plivo's own record. A balance is always the sum of the wallet history.
 
 ## Account types
@@ -82,7 +87,7 @@ WhatsApp Manager (category Marketing, language English), then put their names in
 
 "Sent" means WhatsApp accepted the message. Delivery and replies aren't tracked yet.
 
-A **School growth agent** account makes a plan for each lead. Its design is private, so it isn't in
+The **School growth agent** makes a plan for each of its leads. Its design is private, so it isn't in
 this repository: put the PDF at `backend/private/growth_plan.pdf` (see `app/growth_plan.py`) and
 the starting fee in `PLAN_FEE`.
 
@@ -100,11 +105,18 @@ website with `VITE_TALK_URL` too.
 
 ## Linking agents, numbers and accounts
 
-An admin links any agent and any phone number to any account, on the account's page or under
-**Agents and numbers**. The account's agent decides who talks and which contact form it gets. Its
-phone number decides where incoming calls go and what its own calls show. A number has one account
-at a time, and calls to an unlinked number aren't answered.
+An admin creates an account first, then opens it to add phone numbers. Each number gets one agent,
+an account can have many numbers, and an agent can be on any number of them. The agent on a number
+talks on every call to and from it. Unlinking a number frees it for any account and doesn't cancel
+it in Plivo. Calls to an unlinked number aren't answered.
 
-New agents are made in code: an entry in `app/kinds.py` and a conversation in the voice agent. They
+**Disable account** stops its login and calls and keeps everything. **Delete account** removes it for good,
+frees its numbers and keeps only its wallet audit.
+
+An account with several agents gets one contact form with all their fields, and chooses the agent
+when it starts calls or talks from the browser. Each lead remembers which agent took the call.
+
+An account's type (school, office, other) only groups accounts, and picks the contact form until a
+number is linked. New agents are made in code: an entry in `AGENTS` in `app/kinds.py` and a conversation in the voice agent. They
 then appear in every list. **Get numbers from Plivo** adds the numbers you own. A number is ready
 once Plivo sends its calls to the same application as `PLIVO_NUMBER`.

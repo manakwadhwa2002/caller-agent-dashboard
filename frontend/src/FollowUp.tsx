@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { api, useAction, useKind, type FollowUpInfo, type Lead } from "./api";
-import { callHours, Confirm, plural } from "./ui";
+import { CallFrom, callHours, Confirm, plural } from "./ui";
 
 type Sent = { sent: number; failed: number; unclear: number; skipped: number; problem: string };
 
@@ -9,6 +9,7 @@ export function FollowUp({ leads, info, onDone }: { leads: Lead[]; info: FollowU
   const kind = useKind();
   const [ask, setAsk] = useState<"call" | "whatsapp" | null>(null);
   const [agreed, setAgreed] = useState(false);
+  const [number, setNumber] = useState(0);
   const [details, setDetails] = useState("");
   const form = useRef("");
   const { busy, error, setError, run } = useAction();
@@ -19,16 +20,19 @@ export function FollowUp({ leads, info, onDone }: { leads: Lead[]; info: FollowU
   const unsure = phones(callable.filter((l) => !l.agreed));
   const toCall = agreed ? phones(callable) : phones(callable.filter((l) => l.agreed));
   const reachable = leads.filter((l) => l.can_whatsapp);
-  const noCall = !info.calling.on ? info.calling.off_because.split(".")[0] : info.balance <= 0 ? "Your wallet is empty" : !callable.length ? "No number we may call" : "";
+  const noCall = !info.calling.on ? info.calling.off_because.replace(/\.$/, "") : info.calling.one_at_a_time && phones(callable) > 1 ? "Below 10 credits you can call one person at a time" : !callable.length ? "No number we may call" : "";
   const noMessage = !info.whatsapp ? "Sending from here needs a message template approved by WhatsApp" : !reachable.length ? "Nobody here agreed to WhatsApp" : "";
-  const open = (what: "call" | "whatsapp") => { setAgreed(false); setError(""); form.current = crypto.randomUUID(); setAsk(what); };
+  const open = (what: "call" | "whatsapp") => { setAgreed(false); setError("");
+    // Start with the agent they spoke to last
+    setNumber((info.calling.numbers.find((n) => n.agent === leads[0].agent) ?? info.calling.numbers[0])?.id ?? 0);
+    form.current = crypto.randomUUID(); setAsk(what); };
   const ids = (list: Lead[]) => list.map((l) => l.id);
 
   const yes = () => run(async () => {
     let said: string;
     if (ask === "call") {
       if (!toCall) throw new Error("Tick the box if they agreed to another call.");
-      const { queued } = await api<{ queued: number }>("/leads/call", "POST", { leads: ids(callable), agreed });
+      const { queued } = await api<{ queued: number }>("/leads/call", "POST", { leads: ids(callable), agreed, number });
       said = queued ? `${plural(queued, "call")} lined up.` : "They're already in line for a call.";
     } else {
       const r = await api<Sent>("/leads/whatsapp", "POST", { leads: ids(reachable), details, form_id: form.current });
@@ -47,10 +51,11 @@ export function FollowUp({ leads, info, onDone }: { leads: Lead[]; info: FollowU
       <button disabled={!!noCall} title={noCall} onClick={() => open("call")}>Call with agent</button>
       <button className="wa" disabled={!!noMessage} title={noMessage} onClick={() => open("whatsapp")}>Send WhatsApp</button>
       {leads.some((l) => !l.followed_up) && <button disabled={busy} onClick={done}>Mark followed up</button>}
-      {(noCall || noMessage) && <small>{[noCall && `Calls: ${noCall.toLowerCase()}.`, noMessage && `WhatsApp: ${noMessage.toLowerCase().replace("whatsapp", "WhatsApp")}.`].filter(Boolean).join(" ")}</small>}
+      {(noCall || noMessage) && <small>{[noCall && `Calls: ${noCall}.`, noMessage && `WhatsApp: ${noMessage}.`].filter(Boolean).join(" ")}</small>}
       {!ask && error && <p className="notice bad" role="alert">{error}</p>}
       <Confirm open={ask === "call"} title={`Call ${people(phones(callable))} again?`} action="Start calling" busy={busy} error={error} onYes={yes} onNo={() => setAsk(null)}>
-        <p>The agent knows what was said last time and carries on from there{info.calling.open_now ? ". Calls start now" : `. Calls run ${callHours(info.calling)}`}. Each minute uses 1 credit, and you have {info.balance}.</p>
+        <p>The agent knows what was said last time and carries on from there{info.calling.open_now ? ". Calls start now" : `. Calls run ${callHours(info.calling)}`}. Each minute uses {plural(info.calling.rate, "credit")}, and you have {info.balance}.</p>
+        <CallFrom numbers={info.calling.numbers} value={number} onChange={setNumber} />
         {callable.length < leads.length && <p>{plural(leads.length - callable.length, "lead")} left out: no number, or they asked not to be called.</p>}
         {unsure > 0 && <label className="check"><input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} /><span>{unsure === 1 ? `1 ${kind.person} isn't` : `${people(unsure)} aren't`} marked as agreed. Tick this if they agreed to another call.</span></label>}
       </Confirm>
