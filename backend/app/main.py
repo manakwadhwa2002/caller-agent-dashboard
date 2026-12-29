@@ -979,7 +979,7 @@ def delete_contact(db: DB, user: AccountUser, contact_id: int):
     if contact.do_not_contact:
         raise HTTPException(400, "They asked not to be called. We keep the number so nobody calls it.")
     if contact.call_state in calling.OPEN:
-        raise HTTPException(400, "This parent is in line for a call. Clear the line first.")
+        raise HTTPException(400, "They are in line for a call. Clear the line first.")
     db.delete(contact)
     db.commit()
     return {}

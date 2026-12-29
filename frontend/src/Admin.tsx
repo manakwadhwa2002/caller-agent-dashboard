@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, useAction, useLoad, type Agent, type Calling, type Entry, type Kind, type Links, type PhoneNumber, type Account, type Status } from "./api";
 import { CALL_STATE, CallFrom, callHours, Confirm, day, Empty, Heat, length, Loading, Notice, num, Pager, plural, WalletRows, when } from "./ui";
@@ -8,7 +8,9 @@ type Over = { accounts: Row[]; added: number; used: number; held: number; live: 
 
 export function Overview() {
   const { data, error, reload } = useLoad<Over>("/admin/overview", () => 30_000);
+  const [type, setType] = useState("");
   if (!data) return <Loading error={error} retry={reload} />;
+  const shown = data.accounts.filter((a) => !type || a.type === type);
   const stats: [string, string][] = [
     ["Credits added this month", num(data.added)], ["Credits used this month", num(data.used)],
     ["Credits in all wallets", num(data.held)], ["Calls now", data.waiting ? `${num(data.live)}, ${num(data.waiting)} in line` : num(data.live)],
@@ -18,15 +20,20 @@ export function Overview() {
       <div className="title"><h1>Accounts</h1><Link className="button primary" to="/accounts/new">Add account</Link></div>
       {!data.calls_on && <Notice>Outgoing calls are switched off on the server, so nobody can call yet.</Notice>}
       <dl className="stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      {!data.accounts.length ? <Empty title="No accounts yet"><p>Add one to give a customer a login and a wallet.</p></Empty> : (
+      {data.accounts.length > 0 && <div className="tabs" role="group" aria-label="Type of account">
+        <button aria-pressed={!type} onClick={() => setType("")}>All ({num(data.accounts.length)})</button>
+        {TYPES.map((t) => [t.label, data.accounts.filter((a) => a.type === t.label).length] as const).filter(([, n]) => n > 0)
+          .map(([label, n]) => <button key={label} aria-pressed={type === label} onClick={() => setType(label)}>{label} ({num(n)})</button>)}
+      </div>}
+      {!data.accounts.length ? <Empty title="No accounts yet"><p>Add a school or office to give it a login, a phone number and credits.</p></Empty> : (
         <table>
           <thead><tr><th>Account</th><th>Type</th><th>Phone numbers and agents</th><th className="n">Credits left</th><th className="n">Used this month</th><th className="n">Calls</th><th className="n">Hot leads</th><th>Last call</th><th>Calling</th></tr></thead>
-          <tbody>{data.accounts.map((s) => (
+          <tbody>{shown.map((s) => (
             <tr key={s.id}>
               <td data-label="Account"><Link className="strong stretch" to={`/accounts/${s.id}`}>{s.name}</Link><small>{s.contact_name}</small></td>
               <td data-label="Type">{s.type}</td>
               <td data-label="Phone numbers">{s.numbers.length ? s.numbers.map((n) => <div key={n.id} className="linked">{n.phone}<small>{n.label}</small></div>) : <span className="dim">None yet</span>}</td>
-              <td data-label="Credits left" className="n strong">{num(s.balance)}</td>
+              <td data-label="Credits left" className="n strong">{num(s.balance)}{s.balance < 10 && <small className="low">{s.balance < 5 ? "Too low to call" : "Low"}</small>}</td>
               <td data-label="Used this month" className="n">{num(s.used)}</td>
               <td data-label="Calls" className="n">{num(s.calls)}</td>
               <td data-label="Hot leads" className="n">{num(s.hot)}</td>
@@ -40,22 +47,31 @@ export function Overview() {
   );
 }
 
-type Login = { id: number; email: string; password: string };
+/** The words for each type of account. */
+const TYPES = [
+  { key: "school", label: "School", name: "School name", example: "Green Valley Public School", contact: "Principal or contact person", phone: "School phone" },
+  { key: "office", label: "Office", name: "Office name", example: "Sharma & Co., Sector 17", contact: "Manager or contact person", phone: "Office phone" },
+  { key: "general", label: "Other", name: "Business or person's name", example: "City Fitness Club", contact: "Contact person", phone: "Phone" },
+];
+
+type Login = { id: number; name?: string; email: string; password: string };
 
 function NewLogin({ login }: { login: Login }) {
   const [copied, setCopied] = useState(false);
+  const text = `Log in: ${location.href.split("#")[0]}\nEmail: ${login.email}\nPassword: ${login.password}`;
   return (
     <div className="narrow">
-      <h1>Login ready</h1>
-      {!login.password ? <><p className="lede">We emailed {login.email} a link to choose their password. It works for 3 days.</p>
-        <p className="dim">If it doesn't arrive, ask them to check spam, or send it again from their account.</p>
-        <div className="row"><Link className="button primary" to={`/accounts/${login.id}`}>Open account</Link></div></> : <>
-      <p className="lede">Send these to them. The password is shown only once, and they choose their own when they first log in.</p>
-      <dl className="panel"><div><dt>Email</dt><dd>{login.email}</dd></div><div><dt>Temporary password</dt><dd className="mono">{login.password}</dd></div></dl>
+      <h1>{login.name ? `${login.name} is added` : "New password ready"}</h1>
+      {!login.password ? <p className="lede">We emailed {login.email} a link to choose a password. It works for 3 days. If it doesn't arrive, check the spam folder.</p> : <>
+        <p className="lede">Share this login. The password is shown only once, and has to be changed at the first login.</p>
+        <dl className="panel"><div><dt>Email</dt><dd>{login.email}</dd></div><div><dt>Password</dt><dd className="mono">{login.password}</dd></div></dl>
+        <div className="row"><button className={login.name ? "" : "primary"} onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false))}>{copied ? "Copied" : "Copy login"}</button></div>
+      </>}
+      {login.name && <h2 className="next">Next, get it ready for calls</h2>}
       <div className="row">
-        <button className="primary" onClick={() => navigator.clipboard.writeText(`Email: ${login.email}\nPassword: ${login.password}`).then(() => setCopied(true), () => setCopied(false))}>{copied ? "Copied" : "Copy both"}</button>
-        <Link className="button" to={`/accounts/${login.id}`}>Open account</Link>
-      </div></>}
+        <Link className={login.name ? "button primary" : "button"} to={`/accounts/${login.id}`}>{login.name ? "Add phone number and agent" : "Open account"}</Link>
+        {login.name && <Link className="button" to={`/recharge?account=${login.id}`}>Recharge</Link>}
+      </div>
     </div>
   );
 }
@@ -65,6 +81,7 @@ export function NewAccount() {
   const [login, setLogin] = useState<Login | null>(null);
   const { busy, error, run } = useAction();
   if (login) return <NewLogin login={login} />;
+  const words = TYPES.find((t) => t.key === form.type)!;
   const field = (key: keyof typeof form, label: string, more: object = {}) => (
     <label>{label}<input value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} {...more} /></label>
   );
@@ -72,15 +89,16 @@ export function NewAccount() {
     <div className="narrow">
       <p className="crumb"><Link to="/">Accounts</Link></p>
       <h1>Add account</h1>
-      <p className="lede">Next, open the account to add its phone numbers and agents.</p>
-      <form onSubmit={(e) => { e.preventDefault(); void run(async () => setLogin(await api<Login>("/admin/accounts", "POST", form))); }}>
-        <label>Type<select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}><option value="school">School</option><option value="office">Office</option><option value="general">Other</option></select><small>Only to group your accounts.</small></label>
-        {field("name", "School or business name", { required: true, maxLength: 120 })}
-        {field("contact_name", "Contact person (optional)", { maxLength: 80 })}
-        {field("phone", "Their phone (optional)", { maxLength: 20, inputMode: "tel" })}
-        {field("email", "Login email", { required: true, type: "email", maxLength: 200 })}
+      <form onSubmit={(e) => { e.preventDefault(); void run(async () => setLogin({ ...await api<Login>("/admin/accounts", "POST", form), name: form.name.trim() })); }}>
+        <fieldset className="types"><legend>Who is it for?</legend>
+          {TYPES.map((t) => <label key={t.key}><input type="radio" name="type" checked={form.type === t.key} onChange={() => setForm({ ...form, type: t.key })} />{t.label}</label>)}
+        </fieldset>
+        {field("name", words.name, { required: true, maxLength: 120, placeholder: `For example: ${words.example}` })}
+        {field("contact_name", `${words.contact} (optional)`, { maxLength: 80, autoComplete: "off" })}
+        {field("phone", `${words.phone} (optional)`, { maxLength: 20, inputMode: "tel", autoComplete: "off" })}
+        <label>Login email<input type="email" required maxLength={200} autoComplete="off" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /><small>They log in to the dashboard with this</small></label>
         <Notice bad>{error}</Notice>
-        <button className="primary" disabled={busy}>{busy ? "Creating…" : "Create login"}</button>
+        <button className="primary" disabled={busy}>{busy ? "Adding…" : `Add ${words.key === "general" ? "account" : words.label.toLowerCase()}`}</button>
       </form>
     </div>
   );
@@ -107,6 +125,7 @@ export function AccountPage() {
   const { busy, error: failed, setError, run } = useAction();
   if (login) return <NewLogin login={login} />;
   if (!s) return <Loading error={error} retry={reload} />;
+  const words = TYPES.find((t) => t.label === s.type) ?? TYPES[2];
   const from = s.numbers.some((n) => n.id === number) ? number : s.numbers[0]?.id ?? 0;
 
   const change = (part: { active?: boolean; can_call?: boolean }) => run(async () => {
@@ -137,12 +156,14 @@ export function AccountPage() {
       <div className="card mint balance"><span>Credits in the wallet</span><b>{num(s.balance)}</b><small>{num(s.used)} used on calls this month. 1 credit is ₹1, and a phone minute uses {num(s.calling.rate)}.</small></div>
       {!ask && <Notice bad>{failed}</Notice>}
       <Notice>{said}</Notice>
+      <Setup account={s} />
       <NumbersCard account={s} done={reload} />
       <section className="panel account">
           <h2>Account</h2>
           <dl><div><dt>Type</dt><dd>{s.type}</dd></div>
             <div><dt>Login</dt><dd>{s.email}</dd></div>
-            <div><dt>Contact</dt><dd>{[s.contact_name, s.phone].filter(Boolean).join(", ") || "–"}</dd></div>
+            <div><dt>{words.contact}</dt><dd>{s.contact_name || "–"}</dd></div>
+            <div><dt>{words.phone}</dt><dd>{s.phone || "–"}</dd></div>
             <div><dt>Since</dt><dd>{day(s.since)}</dd></div>
             <div><dt>Leads</dt><dd className="row"><Heat status="hot" />{num(s.counts.hot)} <Heat status="warm" />{num(s.counts.warm)} <Heat status="cold" />{num(s.counts.cold)}</dd></div></dl>
           <label className="check"><input type="checkbox" checked={s.can_call} disabled={busy || !s.active} onChange={(e) => change({ can_call: e.target.checked })} /><span>Can make calls<small>{`Switch on once their ${s.kind.people} have agreed to calls`}</small></span></label>
@@ -193,6 +214,22 @@ function LinkBoxes({ value, numbers, agents, busy, onChange }: { value: Pairing;
         {agents.map((a) => <option key={a.key} value={a.key}>{a.label} ({a.voice})</option>)}
       </select></label>
     </>
+  );
+}
+
+/** What is still missing before this account can call. Gone once everything is done. */
+function Setup({ account: s }: { account: Detail }) {
+  const steps: [boolean, string, ReactNode][] = [
+    [s.active, "Account enabled", "Press Enable account below"],
+    [s.numbers.length > 0, "Phone number and agent", "Add one below"],
+    [s.balance >= 5, "At least 5 credits", <Link key="r" to={`/recharge?account=${s.id}`}>Recharge now</Link>],
+    [s.can_call, "Outgoing calls allowed", "Tick Can make calls below"],
+  ];
+  if (steps.every(([done]) => done)) return null;
+  return (
+    <section className="panel setup"><h2>To start calling</h2>
+      <ul>{steps.map(([done, what, how]) => <li key={what} className={done ? "done" : ""}><span aria-hidden="true">{done ? "✓" : ""}</span><b>{what}</b>{done ? <span className="sr">Done</span> : <small>{how}</small>}</li>)}</ul>
+    </section>
   );
 }
 

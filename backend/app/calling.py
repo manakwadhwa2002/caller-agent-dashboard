@@ -207,7 +207,7 @@ def _next_job(db: Session, settings: Settings) -> tuple[Job, str] | None:
         account = db.get(Account, job.account_id)
         contact = job.contact
         if not contact or contact.do_not_contact or not contact.agreed:
-            _finish(db, job, "cancelled", "This parent can no longer be called.")
+            _finish(db, job, "cancelled", "They can no longer be called.")
             continue
         ours = db.get(PhoneNumber, job.number_id) if job.number_id else None
         if not ours or ours.account_id != job.account_id:
