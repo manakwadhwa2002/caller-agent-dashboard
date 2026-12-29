@@ -9,7 +9,8 @@ export function Wave({ leads }: { leads: Lead[] }) {
   const navigate = useNavigate();
   const calls = [...leads].reverse();
   const longest = Math.max(1, ...calls.map((l) => l.seconds));
-  const step = 1000 / Math.max(calls.length, 24);
+  const step = 1000 / Math.max(calls.length, 1);
+  const width = Math.min(step * 0.42, 18);
   const seen = at === null ? null : calls[at];
   return (
     <div className="wave" onMouseLeave={() => setAt(null)}>
@@ -20,7 +21,7 @@ export function Wave({ leads }: { leads: Lead[] }) {
           return (
             <g key={l.id} className={at === i ? "on" : ""} onMouseEnter={() => setAt(i)} onClick={() => navigate(`/leads/${l.id}`)}>
               <rect className="hit" x={i * step} y="0" width={step} height="180" />
-              <rect className={`bar ${l.status}`} x={i * step + step * 0.29} y={90 - h / 2} width={step * 0.42} height={h} />
+              <rect className={`bar ${l.status}`} x={(i + 0.5) * step - width / 2} y={90 - h / 2} width={width} height={h} />
             </g>
           );
         })}
