@@ -1,0 +1,100 @@
+import { useEffect, useRef, type ReactNode } from "react";
+import type { Calling, Entry, Status } from "./api";
+
+export const STATUS: Record<Status, string> = { hot: "Hot", warm: "Warm", cold: "Cold", needs_review: "Check" };
+export const INTENT: Record<string, string> = {
+  booking_requested: "Wants to book", details_requested: "Wants details", callback: "Call back later",
+  declined: "Not interested", do_not_contact: "Don't contact again", wrong_number: "Wrong number", "": "Not clear",
+};
+export const CONCERN: Record<string, string> = {
+  stress: "Exam stress", digital: "Phone and screens", revision: "Preparation", other: "Something else", "": "Not clear",
+};
+export const CALL_STATE: Record<string, string> = {
+  "": "Not called", queued: "In line", calling: "Calling now", talked: "Talked", no_answer: "No answer",
+  failed: "Didn't go through", cancelled: "Cancelled",
+};
+
+const IST = { timeZone: "Asia/Kolkata" } as const;
+const dateTime = new Intl.DateTimeFormat("en-IN", { ...IST, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const dateOnly = new Intl.DateTimeFormat("en-IN", { ...IST, day: "numeric", month: "short", year: "numeric" });
+export const when = (iso: string | null) => (iso ? dateTime.format(new Date(iso)) : "Never");
+export const day = (iso: string) => dateOnly.format(new Date(iso));
+export const num = (n: number) => n.toLocaleString("en-IN");
+export const rupees = (n: number) => `₹${num(n)}`;
+export const length = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
+const hour = (h: number) => `${h % 12 || 12} ${h < 12 ? "am" : "pm"}`;
+export const callHours = (c: Calling) => `${hour(c.start_hour)} to ${hour(c.end_hour)}`;
+
+export function Heat({ status }: { status: Status }) {
+  return <span className={`heat ${status}`}><i aria-hidden="true" />{STATUS[status]}</span>;
+}
+
+export function Notice({ children, bad = false }: { children: ReactNode; bad?: boolean }) {
+  if (!children) return null;
+  return <p className={`notice ${bad ? "bad" : ""}`} role={bad ? "alert" : "status"}>{bad && <b aria-hidden="true">!</b>}<span>{children}</span></p>;
+}
+
+export function Loading({ error, retry }: { error?: string; retry: () => void }) {
+  if (error) return <div className="empty"><Notice bad>{error}</Notice><button onClick={retry}>Try again</button></div>;
+  return <div className="loading" role="status" aria-label="Loading"><i /><i /><i /><i /><i /></div>;
+}
+
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return <div className="empty"><h3>{title}</h3>{children}</div>;
+}
+
+export function Pager({ p, more, go }: { p: number; more: boolean; go: (p: number) => void }) {
+  if (p === 1 && !more) return null;
+  return (
+    <nav className="pager" aria-label="Pages">
+      <button disabled={p === 1} onClick={() => go(p - 1)}>Newer</button>
+      <span>Page {p}</span>
+      <button disabled={!more} onClick={() => go(p + 1)}>Older</button>
+    </nav>
+  );
+}
+
+export function Confirm({ open, title, children, action, busy, error, onYes, onNo }: {
+  open: boolean; title: string; children: ReactNode; action: string; busy: boolean; error?: string;
+  onYes: () => void; onNo: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (open && !ref.current?.open) ref.current?.showModal();
+    if (!open) ref.current?.close();
+  }, [open]);
+  return (
+    <dialog ref={ref} onClose={() => open && onNo()} aria-label={title}>
+      <h2>{title}</h2>
+      <div className="dialog-body">{children}</div>
+      {error && <Notice bad>{error}</Notice>}
+      <div className="row end">
+        <button onClick={onNo}>Go back</button>
+        <button className="primary" disabled={busy} onClick={onYes}>{busy ? "Working…" : action}</button>
+      </div>
+    </dialog>
+  );
+}
+
+export function WalletRows({ rows, admin = false }: { rows: Entry[]; admin?: boolean }) {
+  if (!rows.length) return <Empty title="No credits yet"><p>Top-ups and calls will be listed here.</p></Empty>;
+  const kind = { topup: "Top-up", adjustment: "Correction", call: "Call" };
+  return (
+    <table>
+      <thead><tr><th>Date</th><th>Type</th><th>Details</th>{admin && <th>By</th>}<th className="n">Paid</th><th className="n">Credits</th></tr></thead>
+      <tbody>
+        {rows.map((e) => (
+          <tr key={e.id}>
+            <td data-label="Date">{when(e.at)}</td>
+            <td data-label="Type">{kind[e.kind]}</td>
+            <td data-label="Details">{[e.note, e.reference && `Ref ${e.reference}`].filter(Boolean).join(" · ") || "–"}</td>
+            {admin && <td data-label="By">{e.by}</td>}
+            <td data-label="Paid" className="n">{e.rupees ? rupees(e.rupees) : "–"}</td>
+            <td data-label="Credits" className="n strong">{e.credits > 0 ? "+" : "−"}{num(Math.abs(e.credits))}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
