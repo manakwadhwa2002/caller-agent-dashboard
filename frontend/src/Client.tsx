@@ -122,7 +122,7 @@ export function Leads() {
                 <td data-label="What they want">{INTENT[l.intent] ?? "Not clear"}<small>{CONCERN[l.concern]}</small></td>
                 <td data-label="What they said" className="wide">{l.summary || "–"}</td>
                 <td data-label="Called">{when(l.ended_at)}</td>
-                <td data-label="Length" className="n">{length(l.seconds)}</td>
+                <td data-label="Length" className="n">{l.seconds ? length(l.seconds) : "–"}</td>
               </tr>
             ))}
           </tbody>
@@ -151,7 +151,7 @@ function LeadView({ first }: { first: FullLead }) {
     ...kind.fields.map((f): [string, string] => [f.label, lead.details[f.key] || "Not known"]),
     ["Main concern", CONCERN[lead.concern] ?? "Not clear"],
     ["WhatsApp", lead.whatsapp ? `Agreed: ${lead.whatsapp}` : "Didn't agree to messages"],
-    ["Call", `${when(lead.ended_at)}, ${length(lead.seconds)} min, ${plural(lead.credits, "credit")}`],
+    ["Call", `${when(lead.ended_at)}${lead.seconds ? `, ${length(lead.seconds)} min` : ""}, ${plural(lead.credits, "credit")}`],
     ["Agent's score", `${lead.score} of 100 (${STATUS[lead.agent_status]})`],
   ];
   if (lead.contact_notes) facts.push(["Your contact note", lead.contact_notes]);

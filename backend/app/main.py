@@ -897,7 +897,11 @@ def match_call(db: Session, call_id: str, phone: str) -> tuple[int | None, Conta
     """Which account a call belongs to, and which parent."""
     if job := db.scalar(select(Job).where(Job.call_id == call_id)):
         return job.account_id, job.contact, job
-    if phone:  # a parent calling back: the account that called them last
+    linked = db.scalar(select(Account.id).where(Account.takes_incoming))
+    if linked:  # our one phone number is linked to this account, so every incoming call is theirs
+        known = select(Contact).where(Contact.account_id == linked, Contact.phone == phone)
+        return linked, db.scalar(known), None
+    if phone:  # not linked to anyone: the account that called them last: the account that called them last
         found = db.scalar(
             select(Contact)
             .where(Contact.phone == phone)
@@ -906,7 +910,7 @@ def match_call(db: Session, call_id: str, phone: str) -> tuple[int | None, Conta
         )
         if found:
             return found.account_id, found, None
-    return db.scalar(select(Account.id).where(Account.takes_incoming)), None, None
+    return None, None, None
 
 
 @app.get("/api/agent/caller", dependencies=[Depends(agent_only)])

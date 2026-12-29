@@ -132,7 +132,7 @@ export function AccountPage() {
             <div><dt>Since</dt><dd>{day(s.since)}</dd></div>
             <div><dt>Leads</dt><dd className="row"><Heat status="hot" />{num(s.counts.hot)} <Heat status="warm" />{num(s.counts.warm)} <Heat status="cold" />{num(s.counts.cold)}</dd></div></dl>
           <label className="check"><input type="checkbox" checked={s.can_call} disabled={busy || !s.active || !s.kind.has_script} onChange={(e) => change({ can_call: e.target.checked })} /><span>Can make calls<small>{s.kind.has_script ? `Switch on once their ${s.kind.people} have agreed to calls` : "Coming soon for this type. The voice agent has no script for it yet."}</small></span></label>
-          <label className="check"><input type="checkbox" checked={s.takes_incoming} disabled={busy || !s.kind.has_script} onChange={(e) => change({ takes_incoming: e.target.checked })} /><span>Gets calls from unknown numbers<small>Only one account can have this</small></span></label>
+          <label className="check"><input type="checkbox" checked={s.takes_incoming} disabled={busy || !s.kind.has_script} onChange={(e) => change({ takes_incoming: e.target.checked })} /><span>Phone number linked here<small>All incoming calls go to this account. Only one can have it.</small></span></label>
           <div className="row">
             <button onClick={() => setAsk("password")}>Reset password</button>
             {s.active ? <button onClick={() => setAsk("pause")}>Pause account</button> : <button className="primary" disabled={busy} onClick={() => change({ active: true })}>Restart account</button>}

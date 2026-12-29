@@ -243,6 +243,15 @@ def test_unknown_callers_go_to_the_chosen_account(account, agent, admin):
     assert account.get("/api/leads").json()["rows"][0]["phone"] == "+919811111111"
 
 
+def test_linked_number_sends_every_incoming_call_to_one_account(account, other, agent, admin, add):
+    add(account_id=2, name="Known to B")
+    admin.patch("/api/admin/accounts/1", json={"active": True, "can_call": True, "takes_incoming": True})
+    names = agent.get("/api/agent/caller", params={"call_id": "x", "phone": "919800000001"}).json()
+    assert names["parent_name"] == ""  # not in the linked account's contacts
+    agent.post("/api/agent/calls", json=CALL)
+    assert len(account.get("/api/leads").json()["rows"]) == 1 and other.get("/api/leads").json()["rows"] == []
+
+
 def test_asking_not_to_be_called_sticks(account, agent, add, db):
     row = add()
     agent.post("/api/agent/calls", json=CALL | {"intent": "do_not_contact", "status": "cold"})
