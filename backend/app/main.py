@@ -295,7 +295,7 @@ def fresh_contacts(account_id: int):
 def calling_json(account_row: Account) -> dict:
     return {
         "on": call_settings.enabled and account_row.can_call and KINDS[account_row.kind].has_script,
-        "open_now": call_settings.open_now(),
+        "open_now": call_settings.open_now(account_row.id),
         "start_hour": call_settings.start_hour, "end_hour": call_settings.end_hour,
     }  # fmt: skip
 

@@ -17,4 +17,6 @@ def test_calls_start_only_from_10_am_to_7_pm_in_india(monkeypatch, hour, minute,
             return cls(2026, 12, 29, hour, minute, tzinfo=tz)
 
     monkeypatch.setattr(calling, "datetime", Clock)
-    assert calling.Settings().open_now() is is_open
+    settings = calling.Settings(any_time=frozenset({1}))
+    assert settings.open_now(2) is is_open
+    assert settings.open_now(1)  # a demo account

@@ -42,6 +42,7 @@ class Settings:
     end_hour: int = 19
     max_live: int = 1
     max_seconds: int = 330
+    any_time: frozenset[int] = frozenset()  # demo accounts that may call at any hour
 
     @classmethod
     def from_env(cls):
@@ -54,6 +55,7 @@ class Settings:
             start_hour=int(os.getenv("CALL_START_HOUR", "10")),
             end_hour=int(os.getenv("CALL_END_HOUR", "19")),
             max_live=int(os.getenv("MAX_LIVE_CALLS", "1")),
+            any_time=frozenset(int(i) for i in os.getenv("ANY_TIME_ACCOUNTS", "").split(",") if i.strip()),
         )
         needed = ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "PLIVO_NUMBER", "AGENT_URL"]
         missing = [name for name in needed if not os.getenv(name)]
@@ -61,8 +63,8 @@ class Settings:
             raise SystemExit(f"CALLS_ENABLED=1 also needs {', '.join(missing)} in .env")
         return settings
 
-    def open_now(self) -> bool:
-        return self.start_hour <= datetime.now(IST).hour < self.end_hour
+    def open_now(self, account_id: int) -> bool:
+        return account_id in self.any_time or self.start_hour <= datetime.now(IST).hour < self.end_hour
 
 
 class Plivo:
@@ -186,9 +188,11 @@ def _check_results(db: Session, plivo):
         db.commit()
 
 
-def _next_job(db: Session) -> Job | None:
+def _next_job(db: Session, settings: Settings) -> Job | None:
     """The oldest call that may be made now. Rules are checked again, as things change."""
     for job in db.scalars(select(Job).where(Job.status == "queued").order_by(Job.id)):
+        if not settings.open_now(job.account_id):
+            continue
         account = db.get(Account, job.account_id)
         contact = job.contact
         if not contact or contact.do_not_contact or not contact.agreed:
@@ -222,9 +226,9 @@ def tick(db: Session, plivo, settings: Settings):
 
 def _round(db: Session, plivo, settings: Settings):
     _check_results(db, plivo)
-    while settings.enabled and settings.open_now():
+    while settings.enabled:
         live = db.scalar(select(func.count()).select_from(Job).where(Job.status == "calling"))
-        job = _next_job(db) if live < settings.max_live else None
+        job = _next_job(db, settings) if live < settings.max_live else None
         if not job:
             break
         # Saved before dialling: after a crash a parent may be missed, never called twice.
