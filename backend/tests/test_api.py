@@ -6,7 +6,7 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy import select
 
 from app import main
-from app.db import Contact, LoginSession, now
+from app.db import Contact, LoginSession, PhoneNumber, now
 
 CALL = {
     "call_id": "c1", "ended_at": "2026-12-29T10:00:00+00:00", "caller": "919800000001", "duration_seconds": 61,
@@ -79,7 +79,7 @@ def test_logout_expiry_and_paused_account_end_access(db, account, admin):
     second.post("/api/logout")
     assert second.get("/api/me").status_code == 401
     assert account.get("/api/me").status_code == 200
-    off = {"active": False, "can_call": True, "takes_incoming": False}
+    off = {"active": False, "can_call": True}
     admin.patch("/api/admin/accounts/1", json=off)
     assert account.get("/api/me").status_code == 401
     admin.patch("/api/admin/accounts/1", json=off | {"active": True})
@@ -250,21 +250,51 @@ def test_a_call_is_charged_once(account, agent, add, credit):
     assert account.get("/api/leads/1").json()["credits"] == 1.5
 
 
-def test_unknown_callers_go_to_the_chosen_account(account, agent, admin):
-    call = CALL | {"caller": "9811111111"}
-    assert agent.post("/api/agent/calls", json=call).status_code == 409
-    admin.patch("/api/admin/accounts/1", json={"active": True, "can_call": True, "takes_incoming": True})
-    assert agent.post("/api/agent/calls", json=call).status_code == 200
-    assert account.get("/api/leads").json()["rows"][0]["phone"] == "+919811111111"
-
-
-def test_linked_number_sends_every_incoming_call_to_one_account(account, other, agent, admin, add):
+def test_a_call_goes_to_whoever_has_the_number(account, other, agent, admin, add, db):
     add(account_id=2, name="Known to B")
-    admin.patch("/api/admin/accounts/1", json={"active": True, "can_call": True, "takes_incoming": True})
     names = agent.get("/api/agent/caller", params={"call_id": "x", "phone": "919800000001"}).json()
-    assert names["parent_name"] == ""  # not in the linked account's contacts
-    agent.post("/api/agent/calls", json=CALL)
+    assert (names["account"], names["parent_name"]) == (1, "")  # B knows them, but A has the number
+    assert agent.post("/api/agent/calls", json=CALL).status_code == 200
     assert len(account.get("/api/leads").json()["rows"]) == 1 and other.get("/api/leads").json()["rows"] == []
+
+    # Moving the number and choosing another agent changes who talks, for the next call
+    assert admin.patch("/api/admin/accounts/2", json={"agent": "growth", "number": 1}).status_code == 200
+    names = agent.get("/api/agent/caller", params={"call_id": "x", "phone": "919800000001"}).json()
+    assert (names["account"], names["agent"], names["parent_name"]) == (2, "growth", "Known to B")
+    assert (account.get("/api/number").json()["phone"], other.get("/api/number").json()["phone"]) == (
+        "",
+        "+918000000001",
+    )
+    # A call that began before the move still belongs to A
+    agent.post("/api/agent/calls", json=CALL | {"call_id": "c2", "account": 1})
+    assert len(account.get("/api/leads").json()["rows"]) == 2
+
+    # Two numbers: the one they rang decides, and an unlinked one isn't answered
+    db.add(PhoneNumber(phone="+918000000002", account_id=1))
+    db.commit()
+    who = lambda ours: agent.get("/api/agent/caller", params={"call_id": "x", "ours": ours}).json()["account"]  # noqa: E731
+    assert (who("918000000001"), who("918000000002"), who("")) == (2, 1, None)
+    page = admin.patch("/api/admin/numbers/1", json={"account": 0}).json()
+    assert [n["account"] and n["account"]["name"] for n in page["numbers"]] == [None, "Account A"]
+    assert agent.get("/api/agent/caller", params={"call_id": "x", "ours": "918000000001"}).json()["agent"] == ""
+    assert agent.post("/api/agent/calls", json=CALL | {"call_id": "c3", "ours": "918000000001"}).status_code == 409
+
+
+def test_linking_rules(account, admin):
+    assert account.get("/api/admin/links").status_code == 404
+    assert admin.patch("/api/admin/accounts/1", json={"number": 9}).status_code == 404
+    assert admin.patch("/api/admin/numbers/9", json={"account": 1}).status_code == 404
+    # An agent that can't talk yet gives up the number and calling
+    row = admin.patch("/api/admin/accounts/1", json={"agent": "office"}).json()
+    assert (row["number"], row["can_call"], row["kind"]["key"]) == (None, False, "office")
+    assert admin.patch("/api/admin/accounts/1", json={"number": 1}).status_code == 400
+    assert admin.patch("/api/admin/numbers/1", json={"account": 1}).status_code == 400
+    assert admin.patch("/api/admin/accounts/1", json={"active": True}).json()["number"] is None
+    made = admin.post(
+        "/api/admin/accounts", json={"name": "C", "kind": "growth", "email": "c@x.test", "number": 1}
+    ).json()
+    assert admin.get(f"/api/admin/accounts/{made['id']}").json()["number"]["phone"] == "+918000000001"
+    assert admin.post("/api/admin/numbers/refresh").status_code == 503  # no Plivo login here
 
 
 def test_asking_not_to_be_called_sticks(account, agent, add, db):
@@ -359,7 +389,7 @@ def test_each_type_has_its_own_template(admin):
     down = load_workbook(io.BytesIO(client.get("/api/leads/download").content))
     assert "Company" in [c.value for c in down.active[1]]
     # The voice agent only has a school script, so an office account can't call yet.
-    on = {"active": True, "can_call": True, "takes_incoming": False}
+    on = {"active": True, "can_call": True}
     assert admin.patch(f"/api/admin/accounts/{made['id']}", json=on).status_code == 400
     assert client.post("/api/calls/start", json={"everyone": True}).status_code == 400
     assert admin.post("/api/admin/accounts", json={"name": "Z", "kind": "zoo", "email": "z@x.test"}).status_code == 422

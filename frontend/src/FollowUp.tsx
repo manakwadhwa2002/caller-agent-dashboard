@@ -19,7 +19,7 @@ export function FollowUp({ leads, info, onDone }: { leads: Lead[]; info: FollowU
   const unsure = phones(callable.filter((l) => !l.agreed));
   const toCall = agreed ? phones(callable) : phones(callable.filter((l) => l.agreed));
   const reachable = leads.filter((l) => l.can_whatsapp);
-  const noCall = !info.calling.on ? "Calling is switched off for this account" : info.balance <= 0 ? "Your wallet is empty" : !callable.length ? "No number we may call" : "";
+  const noCall = !info.calling.on ? info.calling.off_because.split(".")[0] : info.balance <= 0 ? "Your wallet is empty" : !callable.length ? "No number we may call" : "";
   const noMessage = !info.whatsapp ? "Sending from here needs a message template approved by WhatsApp" : !reachable.length ? "Nobody here agreed to WhatsApp" : "";
   const open = (what: "call" | "whatsapp") => { setAgreed(false); setError(""); form.current = crypto.randomUUID(); setAsk(what); };
   const ids = (list: Lead[]) => list.map((l) => l.id);

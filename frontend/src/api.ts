@@ -104,7 +104,7 @@ export function useAction() {
 export type User = { email: string; admin: boolean; must_change_password: boolean; account: string | null; kind: Kind | null };
 export type Kind = {
   key: string; label: string; person: string; people: string; name_label: string; has_script: boolean;
-  concerns: string[]; makes_plan: boolean;
+  about: string; voice: string; concerns: string[]; makes_plan: boolean;
   fields: { key: string; label: string; limit: number }[];
 };
 export type Status = "hot" | "warm" | "cold" | "needs_review";
@@ -126,7 +126,7 @@ export type Contact = {
   id: number; name: string; phone: string; details: Record<string, string>; notes: string; agreed: boolean;
   do_not_contact: boolean; call_state: string; last_called_at: string | null;
 };
-export type Calling = { on: boolean; open_now: boolean; start_hour: number; end_hour: number };
+export type Calling = { on: boolean; off_because: string; number: string; open_now: boolean; start_hour: number; end_hour: number };
 export type Entry = {
   id: number; at: string; kind: "topup" | "adjustment" | "call"; credits: number; rupees: number;
   note: string; reference: string; by?: string;
@@ -134,7 +134,13 @@ export type Entry = {
 export type Plan = { id: number; name: string; rupees: number; credits: number; active: boolean };
 export type Account = {
   id: number; name: string; kind: Kind; contact_name: string; phone: string; active: boolean; can_call: boolean;
-  takes_incoming: boolean; since: string;
+  number: { id: number; phone: string } | null; since: string;
+};
+/** One of our phone numbers and the account it is linked to. */
+export type PhoneNumber = { id: number; phone: string; ready: boolean; account: { id: number; name: string; agent: string } | null };
+export type Links = {
+  numbers: PhoneNumber[]; agents: (Kind & { accounts: string[] })[];
+  accounts: { id: number; name: string; agent: string }[]; can_refresh: boolean;
 };
 
 /** The logged-in account's type: its words and its own contact fields. */

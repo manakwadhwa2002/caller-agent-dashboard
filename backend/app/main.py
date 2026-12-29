@@ -18,7 +18,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import AwareDatetime, BaseModel, Field
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -30,6 +31,7 @@ from .db import (
     Job,
     Lead,
     Message,
+    PhoneNumber,
     Plan,
     Talk,
     Upload,
@@ -38,6 +40,7 @@ from .db import (
     charge_call,
     make_engine,
     now,
+    number_of,
 )
 from .kinds import KINDS, kind_json
 
@@ -56,6 +59,23 @@ log = logging.getLogger("dashboard")
 
 engine = make_engine()
 call_settings = calling.Settings.from_env()
+
+
+def add_first_number():
+    """Puts PLIVO_NUMBER in the list of numbers. Older databases ticked an account instead of linking it."""
+    phone = "+" + call_settings.number.lstrip("+")
+    with engine.begin() as db:
+        if call_settings.number:
+            db.execute(insert(PhoneNumber).values(phone=phone, ready=True).on_conflict_do_nothing())
+        ticked = "SELECT 1 FROM information_schema.columns WHERE table_schema = 'app' "
+        ticked += "AND table_name = 'accounts' AND column_name = 'takes_incoming'"
+        if db.scalar(text(ticked)):
+            first = "(SELECT id FROM app.accounts WHERE takes_incoming ORDER BY id LIMIT 1)"
+            db.execute(text(f"UPDATE app.phone_numbers SET account_id = {first} WHERE phone = :p"), {"p": phone})
+            db.execute(text("ALTER TABLE app.accounts DROP COLUMN takes_incoming"))
+
+
+add_first_number()
 
 
 @asynccontextmanager
@@ -362,12 +382,26 @@ def fresh_contacts(account_id: int):
     return calling.callable_contacts(account_id).where(Contact.call_state == "")
 
 
-def calling_json(account_row: Account) -> dict:
+def calling_json(db: Session, account_row: Account) -> dict:
+    ours, kind = number_of(db, account_row.id), KINDS[account_row.kind]
+    off = ""
+    if not kind.has_script:
+        off = f"The {kind.label.lower()} can't make calls yet. You can add contacts now."
+    elif not (call_settings.enabled and account_row.can_call):
+        off = "Calling is switched off. Your account manager can switch it on."
+    elif not ours:
+        off = "No phone number is linked to this account. Your account manager can link one."
     return {
-        "on": call_settings.enabled and account_row.can_call and KINDS[account_row.kind].has_script,
+        "on": not off, "off_because": off, "number": ours.phone if ours else "",
         "open_now": call_settings.open_now(account_row.id),
         "start_hour": call_settings.start_hour, "end_hour": call_settings.end_hour,
     }  # fmt: skip
+
+
+@account.get("/number")
+def my_number(db: DB, user: AccountUser):
+    ours = number_of(db, user.account_id)
+    return {"phone": ours.phone if ours else ""}
 
 
 @account.get("/dashboard")
@@ -432,7 +466,7 @@ def list_leads(db: DB, user: AccountUser, status: Search = "", q: Search = "", d
     return {
         "rows": [lead_json(lead) | {"messaged": lead.id in messaged} for lead in rows], "more": more,
         "follow_up": {
-            "calling": calling_json(user.account), "balance": credits(balance(db, user.account_id)),
+            "calling": calling_json(db, user.account), "balance": credits(balance(db, user.account_id)),
             "whatsapp": whatsapp.ready("details"), "plans": whatsapp.ready("plan"),
         },
     }  # fmt: skip
@@ -575,12 +609,12 @@ FORM_ID = Field(min_length=8, max_length=60)  # the same form sent twice counts 
 def send_messages(db: Session, user: User, kind: str, form_id: str, jobs: list[tuple], pdf: tuple = ()) -> dict:
     """jobs are (lead, words for the template, text to keep). Sends each once and saves what happened."""
     rows = []
-    for lead, words, text in jobs:
+    for lead, words, kept in jobs:
         key = f"{form_id}:{lead.id}"
         if db.scalar(select(Message.id).where(Message.request_id == key)):
             continue
         row = Message(account_id=user.account_id, lead_id=lead.id, kind=kind, phone=whatsapp_number(lead),
-                      text=text[:600], requested_by=user.email, request_id=key)  # fmt: skip
+                      text=kept[:600], requested_by=user.email, request_id=key)  # fmt: skip
         db.add(row)
         rows.append((row, words))
     try:
@@ -717,7 +751,7 @@ def send_plan(db: DB, user: AccountUser, lead_id: int, form: SendPlan):
 def start_talk(db: DB, user: AccountUser):
     """A pass for one browser call. The website hands it to the voice agent, which checks it."""
     if not KINDS[user.account.kind].has_script:
-        raise HTTPException(400, "The voice agent has no script for this type of account yet.")
+        raise HTTPException(400, "This agent can't talk yet.")
     if not TALK_URL.startswith("ws"):
         raise HTTPException(503, "Browser calls aren't set up on the server yet.")
     if balance(db, user.account_id) <= 0:
@@ -764,7 +798,7 @@ def list_contacts(db: DB, user: AccountUser, state: Search = "", q: Search = "",
         "states": {state or "new": n for state, n in db.execute(states)},
         "fresh": count(db, fresh_contacts(user.account_id)),
         "balance": credits(balance(db, user.account_id)),
-        "calling": calling_json(user.account),
+        "calling": calling_json(db, user.account),
         "uploads": [
             {"id": u.id, "at": stamp(u.created_at), "filename": u.filename, "added": u.added,
              "updated": u.updated, "skipped": u.skipped}
@@ -910,10 +944,10 @@ def delete_contact(db: DB, user: AccountUser, contact_id: int):
 
 def queue_calls(db: Session, account_row: Account, ids: list[int] | None, who: str) -> dict:
     """ids=None means everyone who hasn't been called yet."""
-    if not KINDS[account_row.kind].has_script:
-        raise HTTPException(400, "The voice agent can't make this type of call yet.")
-    if not (call_settings.enabled and account_row.can_call and account_row.active):
-        raise HTTPException(400, "Calling is switched off for this account.")
+    if off := calling_json(db, account_row)["off_because"]:
+        raise HTTPException(400, off)
+    if not account_row.active:
+        raise HTTPException(400, "This account is paused.")
     if balance(db, account_row.id) <= 0:
         raise HTTPException(400, "The wallet is empty. Add credits to start calling.")
     query = calling.callable_contacts(account_row.id).order_by(Contact.id).with_for_update()
@@ -983,11 +1017,12 @@ app.include_router(account)
 admin = APIRouter(prefix="/api/admin")
 
 
-def account_json(row: Account) -> dict:
+def account_json(row: Account, ours: PhoneNumber | None) -> dict:
     return {
+        "number": {"id": ours.id, "phone": ours.phone} if ours else None,
         "id": row.id, "name": row.name, "kind": kind_json(row.kind),
         "contact_name": row.contact_name, "phone": row.phone,
-        "active": row.active, "can_call": row.can_call, "takes_incoming": row.takes_incoming,
+        "active": row.active, "can_call": row.can_call,
         "since": stamp(row.created_at),
     }  # fmt: skip
 
@@ -1015,11 +1050,12 @@ def overview(db: DB, user: AdminUser):
     jobs = dict(
         db.execute(select(Job.status, func.count()).where(Job.status.in_(calling.OPEN)).group_by(Job.status)).all()
     )
+    linked = {n.account_id: n for n in db.scalars(select(PhoneNumber).where(PhoneNumber.account_id.is_not(None)))}
     rows = []
     for row in db.scalars(select(Account).order_by(Account.name)):
         seen = calls.get(row.id)
         rows.append(
-            account_json(row)
+            account_json(row, linked.get(row.id))
             | {
                 "balance": credits(int(wallets.get(row.id) or 0)),
                 "calls": seen.calls if seen else 0,
@@ -1046,6 +1082,7 @@ class NewAccount(BaseModel):
     contact_name: str = Field("", max_length=80)
     phone: str = Field("", max_length=20)
     email: str = Field(max_length=200)
+    number: int = 0  # a phone number to link, by id
 
 
 @admin.post("/accounts")
@@ -1065,6 +1102,9 @@ def create_account(db: DB, user: AdminUser, form: NewAccount):
     )
     db.add(row)
     db.flush()
+    if form.number:
+        db.scalars(select(PhoneNumber).order_by(PhoneNumber.id).with_for_update()).all()
+        choose_number(db, row, form.number)
     password = security.temporary_password()
     login = User(email=email, password_hash=security.hash_password(password), must_change_password=True,
                  account_id=row.id)  # fmt: skip
@@ -1094,13 +1134,15 @@ def find_account(db: Session, account_id: int, lock: bool = False) -> Account:
 def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
     row = find_account(db, account_id)
     jobs = select(Job).where(Job.account_id == row.id).options(selectinload(Job.contact))
-    return account_json(row) | {
+    return account_json(row, number_of(db, row.id)) | {
+        "numbers": numbers_json(db),
+        "agents": [kind_json(key) for key in KINDS],
         "email": db.scalar(select(User.email).where(User.account_id == row.id)),
         "balance": credits(balance(db, row.id)),
         "counts": status_counts(db, row.id),
         "contacts": count(db, select(Contact.id).where(Contact.account_id == row.id)),
         "fresh": count(db, fresh_contacts(row.id)),
-        "calling": calling_json(row) | {"server_on": call_settings.enabled},
+        "calling": calling_json(db, row) | {"server_on": call_settings.enabled},
         "plans": active_plans(db),
         "entries": entries(db, row.id, p, admin=True),
         "jobs": [
@@ -1155,23 +1197,117 @@ def change_wallet(db: DB, user: AdminUser, account_id: int, form: WalletChange):
 
 
 class AccountSettings(BaseModel):
-    active: bool
-    can_call: bool
-    takes_incoming: bool
+    """Only what is sent is changed."""
+
+    active: bool | None = None
+    can_call: bool | None = None
+    agent: Literal[tuple(KINDS)] | None = None
+    number: int | None = None  # a phone number's id, or 0 to unlink the account's number
 
 
 @admin.patch("/accounts/{account_id}")
 def change_account(db: DB, user: AdminUser, account_id: int, form: AccountSettings):
-    row = find_account(db, account_id)
-    if (form.can_call or form.takes_incoming) and not KINDS[row.kind].has_script:
-        raise HTTPException(400, "The voice agent has no script for this type of account yet.")
-    if form.takes_incoming:  # one phone number, so only one account gets unknown callers
-        db.execute(update(Account).values(takes_incoming=False))
-    row.active, row.can_call, row.takes_incoming = form.active, form.can_call, form.takes_incoming
+    row = find_account(db, account_id, lock=True)
+    db.scalars(select(PhoneNumber).order_by(PhoneNumber.id).with_for_update()).all()  # one change at a time
+    if form.active is not None:
+        row.active = form.active
+    if form.agent and form.agent != row.kind:
+        row.kind = form.agent
+        calling.cancel_queued(db, row.id)  # they were lined up for the other agent's conversation
+        if not KINDS[row.kind].has_script:
+            row.can_call = False
+            link_number(db, number_of(db, row.id), None)
+    if form.can_call and not KINDS[row.kind].has_script:
+        raise HTTPException(400, "This agent can't make calls yet.")
+    if form.can_call is not None:
+        row.can_call = form.can_call
+    if form.number is not None:
+        choose_number(db, row, form.number)
     if not (row.active and row.can_call):
         calling.cancel_queued(db, row.id)
     db.commit()
-    return account_json(row)
+    return account_json(row, number_of(db, row.id))
+
+
+# --- Phone numbers: each is linked to one account at most, and an account has one at most
+
+
+def link_number(db: Session, number: PhoneNumber | None, account_id: int | None):
+    """Moves a number. The account losing it has its waiting calls cancelled."""
+    if not number:
+        return
+    if number.account_id:
+        calling.cancel_queued(db, number.account_id)
+    number.account_id = account_id
+    db.flush()
+
+
+def choose_number(db: Session, row: Account, number_id: int):
+    """Gives the account this number, taking it from whoever has it. 0 leaves it with none."""
+    chosen = db.get(PhoneNumber, number_id) if number_id else None
+    if number_id and not chosen:
+        raise HTTPException(404, "Not found.")
+    if chosen and not KINDS[row.kind].has_script:
+        raise HTTPException(400, "This agent can't answer calls yet. Choose another agent first.")
+    if not chosen or chosen.account_id != row.id:
+        link_number(db, number_of(db, row.id), None)
+        link_number(db, chosen, row.id)
+
+
+def numbers_json(db: Session) -> list[dict]:
+    query = select(PhoneNumber, Account).outerjoin(Account, Account.id == PhoneNumber.account_id)
+    return [
+        {"id": number.id, "phone": number.phone, "ready": number.ready,
+         "account": {"id": row.id, "name": row.name, "agent": row.kind} if row else None}
+        for number, row in db.execute(query.order_by(PhoneNumber.id))
+    ]  # fmt: skip
+
+
+@admin.get("/links")
+def links(db: DB, user: AdminUser):
+    """Every number, agent and account, to link them to each other."""
+    accounts = db.scalars(select(Account).order_by(Account.name)).all()
+    return {
+        "numbers": numbers_json(db),
+        "agents": [kind_json(k) | {"accounts": [a.name for a in accounts if a.kind == k]} for k in KINDS],
+        "accounts": [{"id": a.id, "name": a.name, "agent": a.kind} for a in accounts],
+        "can_refresh": bool(call_settings.auth_id and call_settings.auth_token),
+    }
+
+
+class NumberLink(BaseModel):
+    account: int  # 0 to unlink
+
+
+@admin.patch("/numbers/{number_id}")
+def change_number(db: DB, user: AdminUser, number_id: int, form: NumberLink):
+    number = db.get(PhoneNumber, number_id)
+    if not number:
+        raise HTTPException(404, "Not found.")
+    if form.account:
+        change_account(db, user, form.account, AccountSettings(number=number.id))
+    elif number.account_id:
+        change_account(db, user, number.account_id, AccountSettings(number=0))
+    return links(db, user)
+
+
+@admin.post("/numbers/refresh")
+def refresh_numbers(db: DB, user: AdminUser):
+    """Reads our numbers from Plivo. Changes nothing there."""
+    if not (call_settings.auth_id and call_settings.auth_token):
+        raise HTTPException(503, "The server has no Plivo login.")
+    try:
+        found = calling.Plivo(call_settings).numbers()
+    except (OSError, ValueError, KeyError):
+        raise HTTPException(502, "Couldn't reach Plivo. Try again.")
+    first = call_settings.number.lstrip("+")
+    agent_app = next((n.get("application") for n in found if n["number"] == first), None)
+    for n in found:
+        ready = bool(agent_app) and n.get("application") == agent_app
+        new = insert(PhoneNumber).values(phone=f"+{n['number']}", ready=ready)
+        db.execute(new.on_conflict_do_update(index_elements=["phone"], set_={"ready": ready}))
+    db.commit()
+    return links(db, user)
 
 
 @admin.post("/accounts/{account_id}/password")
@@ -1200,11 +1336,6 @@ def send_password_link(db: DB, user: AdminUser, account_id: int):
 @admin.post("/accounts/{account_id}/calls")
 def admin_start_calls(db: DB, user: AdminUser, account_id: int):
     return queue_calls(db, find_account(db, account_id), None, user.email)
-
-
-@admin.get("/kinds")
-def list_kinds(user: AdminUser):
-    return [kind_json(key) for key in KINDS]
 
 
 @admin.get("/plans")
@@ -1249,32 +1380,30 @@ def agent_only(request: Request):
         raise HTTPException(401, "Wrong or missing AGENT_TOKEN")
 
 
-def match_call(db: Session, call_id: str, phone: str) -> tuple[int | None, Contact | None, Job | None]:
+def match_call(
+    db: Session, call_id: str, phone: str, ours: str = "", account_id: int | None = None
+) -> tuple[int | None, Contact | None, Job | None]:
     """Which account a call belongs to, and which parent."""
     if job := db.scalar(select(Job).where(Job.call_id == call_id)):
         return job.account_id, job.contact, job
     if talk := db.get(Talk, call_id):
         return talk.account_id, None, None
-    linked = db.scalar(select(Account.id).where(Account.takes_incoming))
-    if linked:  # our one phone number is linked to this account, so every incoming call is theirs
-        known = select(Contact).where(Contact.account_id == linked, Contact.phone == phone)
-        return linked, db.scalar(known), None
-    if phone:  # not linked to anyone: the account that called them last
-        found = db.scalar(
-            select(Contact)
-            .where(Contact.phone == phone)
-            .order_by(Contact.last_called_at.is_(None), Contact.last_called_at.desc(), Contact.id.desc())
-            .limit(1)
-        )
-        if found:
-            return found.account_id, found, None
+    if not account_id:  # an incoming call is for the account linked to the number they rang
+        numbers = db.scalars(select(PhoneNumber)).all()
+        rung = [n for n in numbers if n.phone.lstrip("+") == ours.lstrip("+")]
+        if not rung and len(numbers) == 1:  # we weren't told which, but there is only one
+            rung = numbers
+        account_id = rung[0].account_id if rung else None
+    if account_id and db.get(Account, account_id):
+        known = select(Contact).where(Contact.account_id == account_id, Contact.phone == phone)
+        return account_id, db.scalar(known), None
     return None, None, None
 
 
 @app.get("/api/agent/caller", dependencies=[Depends(agent_only)])
-def caller(db: DB, call_id: Search, phone: Search = ""):
-    """Which script to use, and what we know about the person."""
-    account_id, contact, job = match_call(db, call_id, excel.clean_phone(phone))
+def caller(db: DB, call_id: Search, phone: Search = "", ours: Search = ""):
+    """Which agent talks, and what we know about the person. No agent: the number isn't linked, so don't answer."""
+    account_id, contact, job = match_call(db, call_id, excel.clean_phone(phone), ours)
     row = db.get(Account, account_id) if account_id else None
     details = contact.details if contact else {}
     earlier = ""
@@ -1282,7 +1411,7 @@ def caller(db: DB, call_id: Search, phone: Search = ""):
         last = select(Lead.summary).where(Lead.contact_id == contact.id, Lead.summary != "")
         earlier = db.scalar(last.order_by(Lead.ended_at.desc()).limit(1)) or ""
     return {
-        "agent": row.kind if row else "school", "phone": contact.phone if contact else "",
+        "agent": row.kind if row else "", "account": account_id, "phone": contact.phone if contact else "",
         "parent_name": contact.name if contact else "", "child_name": details.get("child_name", ""),
         "school_name": details.get("school_name", ""), "admissions": details.get("admissions", ""),
         "earlier": earlier,
@@ -1306,7 +1435,7 @@ def claim_talk(db: DB, form: TalkToken):
     db.commit()
     if not row.active or seconds <= 0:
         raise HTTPException(404, "This account can't make calls right now.")
-    return {"call_id": talk.call_id, "agent": row.kind, "seconds": seconds}
+    return {"call_id": talk.call_id, "agent": row.kind, "account": row.id, "seconds": seconds}
 
 
 @app.post("/api/agent/tick", dependencies=[Depends(agent_only)])
@@ -1326,6 +1455,8 @@ class FinishedCall(BaseModel):
     call_id: str = Field(min_length=1, max_length=100)
     ended_at: AwareDatetime
     caller: str = Field("", max_length=30)
+    ours: str = Field("", max_length=30)  # which of our numbers they rang
+    account: int | None = None  # whose call it was when it began, in case the number moved since
     duration_seconds: int = Field(0, ge=0, le=14_400)
     pain_point: Literal[tuple(key for key in CONCERN if key)] | None = None
     school_name: str = Field("", max_length=300)
@@ -1356,9 +1487,9 @@ def first_plan(row: Account, contact: Contact | None, call: FinishedCall) -> dic
 @app.post("/api/agent/calls", dependencies=[Depends(agent_only)])
 def finished_call(db: DB, call: FinishedCall):
     phone = excel.clean_phone(call.caller)
-    account_id, contact, job = match_call(db, call.call_id, phone)
+    account_id, contact, job = match_call(db, call.call_id, phone, call.ours, call.account)
     if not account_id:
-        raise HTTPException(409, "No account takes incoming calls. Choose one in the admin dashboard.")
+        raise HTTPException(409, "This phone number isn't linked to an account. Link it in the admin dashboard.")
     known = db.scalar(select(Lead.id).where(Lead.account_id == account_id, Lead.call_id == call.call_id))
     if known:
         return {"lead_id": known, "new": False}

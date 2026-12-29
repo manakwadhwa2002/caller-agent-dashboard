@@ -172,7 +172,6 @@ def test_template_message_has_the_shape_meta_wants(monkeypatch):
 def growth(db, monkeypatch, tmp_path):
     """Account A sells growth plans. A blank page stands in for the private design."""
     db.get(Account, 1).kind = "growth"
-    db.get(Account, 1).takes_incoming = True
     db.commit()
     blank = Canvas(str(tmp_path / "design.pdf"), pagesize=(810, 1146))
     blank.showPage()

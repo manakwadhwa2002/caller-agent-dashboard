@@ -35,7 +35,7 @@ export function GrowthPlan({ lead, canSend, onChanged }: { lead: FullLead; canSe
       <form className="follow plan" onSubmit={save}>
         <label className="full">School name<input required maxLength={90} value={form.school} onChange={(e) => setForm({ ...form, school: e.target.value })} /></label>
         <label>Admissions a year<input {...digits("admissions", 5)} /></label>
-        <label>Consultation fee (₹)<input {...digits("fee", 7)} /></label>
+        <label>Initial fee (₹)<input {...digits("fee", 7)} /></label>
         {!ask && error && <div className="full"><Notice bad>{error}</Notice></div>}
         <div className="full row">
           {(changed || !complete) && <button className="primary" disabled={busy}>{busy ? "Saving…" : "Save plan"}</button>}

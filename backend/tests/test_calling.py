@@ -17,7 +17,8 @@ class FakePlivo:
     def __init__(self):
         self.rang, self.results, self.error = [], {}, None
 
-    def call(self, phone):
+    def call(self, phone, ours):
+        self.used = ours
         self.rang.append(phone)
         if self.error:
             raise self.error
@@ -123,7 +124,7 @@ def test_pausing_or_clearing_empties_the_line(db, account, admin, add, credit, p
     assert account.post("/api/calls/cancel").json() == {"cancelled": 1}
     assert state(db, row) == ""
     start(account)
-    admin.patch("/api/admin/accounts/1", json={"active": True, "can_call": False, "takes_incoming": False})
+    admin.patch("/api/admin/accounts/1", json={"active": True, "can_call": False})
     calling.tick(db, plivo, ALWAYS)
     assert plivo.rang == [] and state(db, row) == ""
 
@@ -188,7 +189,7 @@ def test_real_plivo_request(monkeypatch):
 
     monkeypatch.setattr(calling.Plivo, "_send", fake_send)
     settings = calling.Settings(auth_id="ID", auth_token="t", number="+918000000000", agent_url="https://a.test/")
-    assert calling.Plivo(settings).call("+919800000001") == "u-1"
+    assert calling.Plivo(settings).call("+919800000001", "+918000000000") == "u-1"
     assert sent["url"] == "https://api.plivo.com/v1/Account/ID/Call/"
     assert (sent["from"], sent["to"], sent["answer_url"]) == (
         "918000000000",
@@ -199,3 +200,31 @@ def test_real_plivo_request(monkeypatch):
 
 def test_account_flag_defaults_to_off(db):
     assert db.get(Account, 2).can_call is False
+
+
+def test_calls_go_out_from_the_linked_number(db, account, admin, add, credit, plivo, monkeypatch):
+    credit(100)
+    row = add()
+    assert start(account).json() == {"queued": 1}
+    admin.patch("/api/admin/numbers/1", json={"account": 0})  # unlinking clears the line
+    calling.tick(db, plivo, ALWAYS)
+    assert plivo.rang == [] and state(db, row) != "queued"
+    refused = start(account, row.id)
+    assert refused.status_code == 400 and "No phone number" in refused.json()["detail"]
+    admin.patch("/api/admin/accounts/1", json={"number": 1})
+    assert start(account, row.id).json() == {"queued": 1}
+    calling.tick(db, plivo, ALWAYS)
+    assert plivo.used == "+918000000001"
+
+
+def test_reading_numbers_from_plivo(admin, monkeypatch):
+    settings = calling.Settings(enabled=True, auth_id="a", auth_token="b", number="+918000000001")
+    found = [("918000000001", "/app/1/", True), ("918000000002", "/app/1/", True), ("918000000003", None, True),
+             ("918000000004", "/app/1/", False)]  # fmt: skip
+    reply = {"objects": [{"number": n, "application": a, "voice_enabled": v} for n, a, v in found]}
+    monkeypatch.setattr(main, "call_settings", settings)
+    monkeypatch.setattr(calling.Plivo, "_send", lambda self, url, body=None: reply)
+    for _ in range(2):
+        rows = admin.post("/api/admin/numbers/refresh").json()["numbers"]
+    assert [(n["phone"][-1], n["ready"], bool(n["account"])) for n in rows] == [
+        ("1", True, True), ("2", True, False), ("3", False, False)]  # fmt: skip

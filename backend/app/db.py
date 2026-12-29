@@ -43,12 +43,11 @@ class Account(Base):
     __tablename__ = "accounts"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
-    kind: Mapped[str] = mapped_column(String(20), default="school")  # see kinds.py
+    kind: Mapped[str] = mapped_column(String(20), default="school")  # its agent, see kinds.py
     contact_name: Mapped[str] = mapped_column(String(80), default="")
     phone: Mapped[str] = mapped_column(String(20), default="")
     active: Mapped[bool] = mapped_column(default=True)
     can_call: Mapped[bool] = mapped_column(default=False)  # an admin turns this on
-    takes_incoming: Mapped[bool] = mapped_column(default=False)  # gets calls from unknown numbers
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -66,6 +65,17 @@ class User(Base):
     @property
     def is_admin(self) -> bool:
         return self.account_id is None
+
+
+class PhoneNumber(Base):
+    """One of our phone numbers. The account it is linked to gets its calls and calls out from it."""
+
+    __tablename__ = "phone_numbers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    phone: Mapped[str] = mapped_column(String(20), unique=True)  # +91...
+    # False when Plivo sends its calls somewhere other than our voice agent
+    ready: Mapped[bool] = mapped_column(default=True)
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("app.accounts.id"), unique=True)
 
 
 class LoginSession(Base):
@@ -257,6 +267,10 @@ def make_engine(url: str | None = None):
     with engine.begin() as connection:  # for databases made before growth plans
         connection.execute(text("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS plan JSONB"))
     return engine
+
+
+def number_of(db: Session, account_id: int) -> PhoneNumber | None:
+    return db.scalar(select(PhoneNumber).where(PhoneNumber.account_id == account_id))
 
 
 def balance(db: Session, account_id: int) -> int:

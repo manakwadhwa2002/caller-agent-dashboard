@@ -97,3 +97,14 @@ Without them, the admin gets a temporary password to pass on.
 The **Talk** page connects to the voice agent at `TALK_URL` with a pass that works once, within a
 minute. It uses credits like any call. If the agent has a different address from the API, build the
 website with `VITE_TALK_URL` too.
+
+## Linking agents, numbers and accounts
+
+An admin links any agent and any phone number to any account, on the account's page or under
+**Agents and numbers**. The account's agent decides who talks and which contact form it gets. Its
+phone number decides where incoming calls go and what its own calls show. A number has one account
+at a time, and calls to an unlinked number aren't answered.
+
+New agents are made in code: an entry in `app/kinds.py` and a conversation in the voice agent. They
+then appear in every list. **Get numbers from Plivo** adds the numbers you own. A number is ready
+once Plivo sends its calls to the same application as `PLIVO_NUMBER`.

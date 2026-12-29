@@ -14,6 +14,9 @@ os.environ |= {
     "WHATSAPP_TOKEN": "",
     "TALK_URL": "wss://agent.test/talk",
     "PLAN_PDF": "",
+    "PLIVO_NUMBER": "",
+    "PLIVO_AUTH_ID": "",
+    "PLIVO_AUTH_TOKEN": "",
     "PLAN_FEE": "50000",
 }
 
@@ -23,7 +26,7 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app import main, security  # noqa: E402
-from app.db import Account, Base, Contact, Entry, User  # noqa: E402
+from app.db import Account, Base, Contact, Entry, PhoneNumber, User  # noqa: E402
 
 PASSWORD = "correct horse"
 HASH = security.hash_password(PASSWORD)
@@ -38,6 +41,7 @@ def db():
         a, b = Account(name="Account A", can_call=True), Account(name="Account B")
         session.add_all([a, b])
         session.flush()
+        session.add(PhoneNumber(phone="+918000000001", account_id=a.id))
         session.add_all(
             [
                 User(email="admin@x.test", password_hash=HASH),

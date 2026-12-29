@@ -1,7 +1,8 @@
-"""Types of account. Each has its own contact form, Excel template and download.
+"""The agents an admin can link to an account.
 
-To add a type, add an entry to KINDS. Name, phone, agreed and notes are in every type.
-has_script says whether the voice agent has a conversation written for it. Without one, the
+An agent brings its own contact form, Excel template and download. To add one, add an entry to
+KINDS, and its conversation to the voice agent's choose_script(). Name, phone, agreed and notes
+are on every form. has_script says whether that conversation exists yet: without it, the
 account can collect contacts but not call them.
 """
 
@@ -20,6 +21,8 @@ class Field:
 @dataclass(frozen=True)
 class Kind:
     label: str
+    about: str  # shown to the admin
+    voice: str
     person: str  # what to call one contact
     people: str
     name_label: str
@@ -32,6 +35,8 @@ class Kind:
 KINDS = {
     "school": Kind(
         label="School agent",
+        about="Talks to parents about their child's exams and invites them to a counselling session.",
+        voice="Aarti",
         person="parent",
         people="parents",
         name_label="Parent name",
@@ -44,6 +49,8 @@ KINDS = {
     ),
     "growth": Kind(
         label="School growth agent",
+        about="Talks to schools about admissions, books a meeting and prepares a growth plan.",
+        voice="Shubh",
         person="school",
         people="schools",
         name_label="Contact name",
@@ -57,6 +64,8 @@ KINDS = {
     ),
     "office": Kind(
         label="Office agent",
+        about="Collects contacts for an office. Its conversation isn't written yet.",
+        voice="",
         person="person",
         people="people",
         name_label="Name",
@@ -68,6 +77,8 @@ KINDS = {
     ),
     "general": Kind(
         label="General agent",
+        about="Collects contacts of any kind. Its conversation isn't written yet.",
+        voice="",
         person="person",
         people="people",
         name_label="Name",
@@ -81,6 +92,8 @@ def kind_json(key: str) -> dict:
     return {
         "key": key,
         "label": kind.label,
+        "about": kind.about,
+        "voice": kind.voice,
         "person": kind.person,
         "people": kind.people,
         "name_label": kind.name_label,

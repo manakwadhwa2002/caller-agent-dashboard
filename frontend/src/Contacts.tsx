@@ -93,8 +93,7 @@ export function Contacts() {
   const waiting = data.states.queued ?? 0;
   const live = data.states.calling ?? 0;
   const all = Object.values(data.states).reduce((a, b) => a + b, 0);
-  const blocked = !kind.has_script ? `Calls for ${kind.label.toLowerCase()} accounts are coming soon. You can add contacts now.`
-    : !data.calling.on ? "Calling is switched off. Your account manager can switch it on."
+  const blocked = !data.calling.on ? data.calling.off_because
     : data.balance <= 0 ? "Your wallet is empty. Top up to start calling." : "";
 
   const confirmed = () => act.run(async () => {

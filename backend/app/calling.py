@@ -20,7 +20,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from .db import Account, Contact, Job, Lead, Lease, balance, charge_call, now
+from .db import Account, Contact, Job, Lead, Lease, balance, charge_call, now, number_of
 
 log = logging.getLogger("calling")
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -36,7 +36,7 @@ class Settings:
     enabled: bool = False
     auth_id: str = field(default="", repr=False)
     auth_token: str = field(default="", repr=False)
-    number: str = ""
+    number: str = ""  # the first phone number; the rest come from Plivo
     agent_url: str = ""
     start_hour: int = 10
     end_hour: int = 19
@@ -70,7 +70,8 @@ class Settings:
 class Plivo:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.base = f"https://api.plivo.com/v1/Account/{settings.auth_id}/Call/"
+        self.account = f"https://api.plivo.com/v1/Account/{settings.auth_id}"
+        self.base = f"{self.account}/Call/"
 
     def _send(self, url: str, body: dict | None = None) -> dict:
         login = f"{self.settings.auth_id}:{self.settings.auth_token}".encode()
@@ -85,10 +86,14 @@ class Plivo:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.loads(response.read())
 
-    def call(self, phone: str) -> str:
-        """Ring a parent. Returns Plivo's call id."""
+    def numbers(self) -> list[dict]:
+        """Our phone numbers that can make calls."""
+        return [n for n in self._send(f"{self.account}/Number/?limit=20")["objects"] if n.get("voice_enabled")]
+
+    def call(self, phone: str, ours: str) -> str:
+        """Ring a parent from one of our numbers. Returns Plivo's call id."""
         body = {
-            "from": self.settings.number.lstrip("+"),
+            "from": ours.lstrip("+"),
             "to": phone.lstrip("+"),
             "answer_url": self.settings.agent_url,
             "answer_method": "POST",
@@ -188,8 +193,8 @@ def _check_results(db: Session, plivo):
         db.commit()
 
 
-def _next_job(db: Session, settings: Settings) -> Job | None:
-    """The oldest call that may be made now. Rules are checked again, as things change."""
+def _next_job(db: Session, settings: Settings) -> tuple[Job, str] | None:
+    """The oldest call that may be made now, and our number for it. Rules are checked again, as things change."""
     for job in db.scalars(select(Job).where(Job.status == "queued").order_by(Job.id)):
         if not settings.open_now(job.account_id):
             continue
@@ -198,8 +203,9 @@ def _next_job(db: Session, settings: Settings) -> Job | None:
         if not contact or contact.do_not_contact or not contact.agreed:
             _finish(db, job, "cancelled", "This parent can no longer be called.")
             continue
-        if account.active and account.can_call and balance(db, account.id) > 0:
-            return job
+        ours = number_of(db, account.id)
+        if account.active and account.can_call and ours and balance(db, account.id) > 0:
+            return job, ours.phone
     return None
 
 
@@ -228,15 +234,16 @@ def _round(db: Session, plivo, settings: Settings):
     _check_results(db, plivo)
     while settings.enabled:
         live = db.scalar(select(func.count()).select_from(Job).where(Job.status == "calling"))
-        job = _next_job(db, settings) if live < settings.max_live else None
-        if not job:
+        found = _next_job(db, settings) if live < settings.max_live else None
+        if not found:
             break
+        job, ours = found
         # Saved before dialling: after a crash a parent may be missed, never called twice.
         job.status, job.started_at = "calling", now()
         job.contact.call_state, job.contact.last_called_at = "calling", job.started_at
         db.commit()
         try:
-            job.call_id = plivo.call(job.phone)
+            job.call_id = plivo.call(job.phone, ours)
         except NotPlaced as error:
             _finish(db, job, "failed", str(error))
             db.commit()
