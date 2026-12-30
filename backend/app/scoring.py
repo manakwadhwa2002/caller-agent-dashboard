@@ -15,6 +15,9 @@ REASONS = {
 }
 
 
+PRODUCTS = {"shed", "mezzanine", "cutting", "tank", "fabrication"}
+
+
 def score(intent: str, concern: str, whatsapp: bool) -> tuple[int, str]:
     if intent in NO_FOLLOW_UP:
         return 0, "cold"
@@ -31,14 +34,14 @@ def rationale(intent: str, concern: str, whatsapp: bool) -> str:
     if whatsapp:
         parts.append("agreed to WhatsApp messages (+25)")
     if concern not in {"", "other"}:
-        parts.append("shared a clear worry (+10)")
+        parts.append("told us what they need (+10)" if concern in PRODUCTS else "shared a clear worry (+10)")
     if not parts:
         return "The call ended before they said what they want, so there is little to score yet."
     text = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
     return f"{text[0].upper()}{text[1:]}. Hot starts at 70 points and warm at 35."
 
 
-def next_step(intent: str, whatsapp: bool, number: str, plan: bool = False) -> tuple[str, str]:
+def next_step(intent: str, whatsapp: bool, number: str, plan: bool = False, meets: bool = False) -> tuple[str, str]:
     channel = "They didn't agree to WhatsApp, so call them."
     if whatsapp:
         channel = "They agreed to WhatsApp, so send it there."
@@ -46,7 +49,7 @@ def next_step(intent: str, whatsapp: bool, number: str, plan: bool = False) -> t
             channel = "They agreed to WhatsApp, but this call has no phone number."
     return {
         "booking_requested": ("Confirm the meeting", "Message or call them with the day and time.")
-        if plan
+        if meets
         else ("Send the payment link", channel),
         "details_requested": ("Send their growth plan" if plan else "Share the details they asked for", channel),
         "callback": ("Call them back", "Check the conversation for a time that suits them."),

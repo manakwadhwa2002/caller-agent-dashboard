@@ -259,3 +259,29 @@ def test_reading_numbers_from_plivo(admin, monkeypatch):
         rows = admin.post("/api/admin/numbers/refresh").json()["numbers"]
     assert [(n["phone"][-1], n["ready"], bool(n["account"])) for n in rows] == [
         ("1", True, True), ("2", True, False), ("3", False, False)]  # fmt: skip
+
+
+def test_front_desk_from_contact_to_lead(db, account, admin, agent, add, credit, plivo):
+    credit(100)
+    admin.put("/api/admin/accounts/1/numbers/1", json={"number": 1, "agent": "front_desk"})
+    assert [f["key"] for f in account.get("/api/me").json()["kind"]["fields"]] == ["company", "requirement", "city"]
+    assert account.get("/api/contacts/template").status_code == 200
+    add(details={"company": "ABC Foods", "requirement": "Godown shed", "city": "Ambala"})
+    start(account)
+    calling.tick(db, plivo, ALWAYS)
+    known = agent.get("/api/agent/caller", params={"call_id": "call-1"}).json()
+    assert (known["agent"], known["outgoing"], known["requirement"], known["city"]) == (
+        "front_desk",
+        True,
+        "Godown shed",
+        "Ambala",
+    )
+    ring = {"call_id": "x", "phone": "919800000001", "ours": known and "918000000001"}
+    assert agent.get("/api/agent/caller", params=ring).json()["outgoing"] is False  # they rang us
+    call = {"call_id": "call-1", "ended_at": "2026-12-29T10:00:00Z", "status": "hot", "agent": "front_desk", "score": 70,
+            "duration_seconds": 61, "pain_point": "shed", "intent": "booking_requested",
+            "transcript": [{"speaker": "caller", "text": "shed chahiye"}]}  # fmt: skip
+    lead = agent.post("/api/agent/calls", json=call).json()["lead_id"]
+    lead = account.get(f"/api/leads/{lead}").json()
+    assert lead["next_step"]["title"] == "Confirm the meeting" and "told us what they need" in lead["rationale"]
+    assert lead["plan"] is None and lead["kind"]["key"] == "front_desk"

@@ -28,6 +28,7 @@ class Kind:
     name_label: str
     fields: tuple[Field, ...] = ()
     concerns: tuple[str, ...] = ("other",)  # keys of CONCERN in main.py
+    meets: bool = False  # what they book is a call or meeting, not a paid session
     makes_plan: bool = False  # each lead can get its own growth plan PDF
     about: str = ""  # shown to the admin
     voice: str = ""
@@ -60,6 +61,22 @@ AGENTS = {
         ),
         concerns=("admissions", "enquiries", "front_office", "other"),
         makes_plan=True,
+        meets=True,
+    ),
+    "front_desk": Kind(
+        label="Front desk agent",
+        about="Front desk of a steel shed and fabrication company. Notes what people need and arranges an expert call.",
+        voice="Aarti",
+        person="customer",
+        people="customers",
+        name_label="Contact name",
+        fields=(
+            Field("company", "Company", "Where they work."),
+            Field("requirement", "What they need", "For example: godown shed. She mentions it on the call.", 34, 80),
+            Field("city", "City", "Where the site is."),
+        ),
+        concerns=("shed", "mezzanine", "cutting", "tank", "fabrication", "other"),
+        meets=True,
     ),
 }
 

@@ -104,6 +104,8 @@ def template(kind: Kind) -> bytes:
         "purpose": "Visit on Friday",
         "school_name": "New Era School",
         "admissions": "120",
+        "requirement": "Godown shed",
+        "city": "Ambala",
     }
     rows = [
         ("Column", "What to write"),

@@ -117,6 +117,11 @@ CONCERN = {
     "admissions": "Low admissions",
     "enquiries": "Enquiries not converting",
     "front_office": "Front office",
+    "shed": "Shed or PEB",
+    "mezzanine": "Mezzanine or racks",
+    "cutting": "Cutting or welding work",
+    "tank": "Storage tank",
+    "fabrication": "Steel fabrication",
     "other": "Something else",
     "": "Not clear",
 }
@@ -367,7 +372,7 @@ def lead_json(lead: Lead, db: Session | None = None) -> dict:
         kind = AGENTS[lead.agent]
         sent = select(Message).where(Message.lead_id == lead.id).order_by(Message.id.desc()).limit(10)
         rules = (lead.intent, lead.pain_point, lead.whatsapp_consent)
-        title, how = scoring.next_step(*rules[::2], lead.whatsapp_number, kind.makes_plan)
+        title, how = scoring.next_step(*rules[::2], lead.whatsapp_number, kind.makes_plan, kind.meets)
         data |= {
             "kind": agent_json(lead.agent),
             "rationale": scoring.rationale(*rules),
@@ -1763,7 +1768,8 @@ def caller(db: DB, call_id: Search, phone: Search = "", ours: Search = ""):
         "agent": agent, "account": account_id, "phone": contact.phone if contact else "",
         "parent_name": contact.name if contact else "", "child_name": details.get("child_name", ""),
         "school_name": details.get("school_name", ""), "admissions": details.get("admissions", ""),
-        "earlier": earlier,
+        "company": details.get("company", ""), "requirement": details.get("requirement", ""),
+        "city": details.get("city", ""), "earlier": earlier, "outgoing": bool(job),
     }  # fmt: skip
 
 

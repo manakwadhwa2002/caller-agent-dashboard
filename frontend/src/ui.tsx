@@ -8,7 +8,8 @@ export const INTENT: Record<string, string> = {
 };
 export const CONCERN: Record<string, string> = {
   stress: "Exam stress", digital: "Phone and screens", revision: "Preparation",
-  admissions: "Low admissions", enquiries: "Enquiries not converting", front_office: "Front office", other: "Something else", "": "Not clear",
+  admissions: "Low admissions", enquiries: "Enquiries not converting", front_office: "Front office",
+  shed: "Shed or PEB", mezzanine: "Mezzanine or racks", cutting: "Cutting or welding work", tank: "Storage tank", fabrication: "Steel fabrication", other: "Something else", "": "Not clear",
 };
 export const CALL_STATE: Record<string, string> = {
   "": "Not called", queued: "In line", calling: "Ringing or talking", talked: "Talked", no_answer: "No answer",
