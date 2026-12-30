@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Calling, Entry, Page, PhoneNumber, Status } from "./api";
 
 export const STATUS: Record<Status, string> = { hot: "Hot", warm: "Warm", cold: "Cold", needs_review: "Check" };
@@ -11,9 +11,22 @@ export const CONCERN: Record<string, string> = {
   admissions: "Low admissions", enquiries: "Enquiries not converting", front_office: "Front office", other: "Something else", "": "Not clear",
 };
 export const CALL_STATE: Record<string, string> = {
-  "": "Not called", queued: "In line", calling: "Calling now", talked: "Talked", no_answer: "No answer",
+  "": "Not called", queued: "In line", calling: "Ringing or talking", talked: "Talked", no_answer: "No answer",
   failed: "Didn't go through", cancelled: "Cancelled",
 };
+
+/** Where a call has got to. While they talk, a clock runs. */
+export function CallState({ state, since }: { state: string; since?: string | null }) {
+  const [now, setNow] = useState(Date.now);
+  const live = state === "calling";
+  useEffect(() => {
+    if (!live || !since) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [live, since]);
+  if (!live) return <span>{CALL_STATE[state]}</span>;
+  return <span className="live">{since ? `Talking ${length(Math.max(0, Math.round((now - Date.parse(since)) / 1000)))}` : "Ringing"}</span>;
+}
 
 const IST = { timeZone: "Asia/Kolkata" } as const;
 const dateTime = new Intl.DateTimeFormat("en-IN", { ...IST, day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });

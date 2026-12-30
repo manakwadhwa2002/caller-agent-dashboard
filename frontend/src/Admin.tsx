@@ -1,7 +1,7 @@
 import { useContext, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, FundsContext, useAction, type Service, useLoad, type Agent, type Calling, type Entry, type Kind, type Links, type Mail, type Page, type PhoneNumber, type Account, type Status } from "./api";
-import { CALL_STATE, CallFrom, callHours, Confirm, day, Empty, Heat, length, Loading, Notice, num, Pager, plural, WalletRows, when } from "./ui";
+import { CallFrom, CallState, callHours, Confirm, day, Empty, Heat, length, Loading, Notice, num, Pager, plural, WalletRows, when } from "./ui";
 import { SearchBox, useFilters } from "./Client";
 
 /** The words for each type of account. */
@@ -179,7 +179,7 @@ export function NewAccount() {
   );
 }
 
-type Job = { id: number; name: string; phone: string; status: string; detail: string; at: string; seconds: number };
+type Job = { id: number; name: string; phone: string; status: string; detail: string; at: string; seconds: number; talking_since: string | null };
 type Detail = Account & {
   email: string; balance: number; counts: Record<Status, number>; contacts: number; fresh: number;
   calling: Calling & { server_on: boolean }; used: number; entries: { rows: Entry[]; page: Page }; mail: { state: Mail; at: string | null }; jobs: Job[];
@@ -222,7 +222,7 @@ export function AccountPage() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const p = Number(params.get("p")) || 1;
-  const { data: s, error, reload } = useLoad<Detail>(`/admin/accounts/${id}?p=${p}`, (d) => (d.mail.state === "sending" ? 1_500 : d.jobs.some((j) => ["queued", "calling"].includes(j.status)) ? 5_000 : undefined));
+  const { data: s, error, reload } = useLoad<Detail>(`/admin/accounts/${id}?p=${p}`, (d) => (d.mail.state === "sending" ? 1_500 : d.jobs.some((j) => ["queued", "calling"].includes(j.status)) ? 3_000 : undefined));
   const [login, setLogin] = useState<Login | null>(null);
   const [ask, setAsk] = useState<"password" | "link" | "call" | "pause" | "delete" | null>(null);
   const [said, setSaid] = useState("");
@@ -301,7 +301,7 @@ export function AccountPage() {
           <table><thead><tr><th>Name</th><th>Result</th><th>Time</th><th className="n">Length</th></tr></thead>
             <tbody>{s.jobs.map((j) => <tr key={j.id}>
               <td data-label="Name" className="strong">{j.name || j.phone}</td>
-              <td data-label="Result"><span className={j.status === "calling" ? "live" : ""}>{CALL_STATE[j.status]}</span>{j.detail && <small>{j.detail}</small>}</td>
+              <td data-label="Result"><CallState state={j.status} since={j.talking_since} />{j.detail && <small>{j.detail}</small>}</td>
               <td data-label="Time">{when(j.at)}</td><td data-label="Length" className="n">{j.seconds ? length(j.seconds) : "–"}</td></tr>)}</tbody></table>
         )}
       </section>

@@ -852,10 +852,12 @@ def list_contacts(db: DB, user: AccountUser, state: Search = "", q: Search = "",
     elif state in CALL_STATES:
         query = query.where(Contact.call_state == state)
     rows, page = paged(db, query, p)
+    live = select(Job.contact_id, Job.answered_at).where(Job.account_id == user.account_id, Job.status == "calling")
+    talking = dict(db.execute(live).all())
     states = select(Contact.call_state, func.count()).where(mine).group_by(Contact.call_state)
     uploads = select(Upload).where(Upload.account_id == user.account_id).order_by(Upload.id.desc())
     return {
-        "rows": [contact_json(c) for c in rows], "page": page,
+        "rows": [contact_json(c) | {"talking_since": stamp(talking.get(c.id))} for c in rows], "page": page,
         "states": {state or "new": n for state, n in db.execute(states)},
         "fresh": count(db, fresh_contacts(user.account_id)),
         "balance": credits(balance(db, user.account_id)),
@@ -1319,7 +1321,7 @@ def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
         "jobs": [
             {"id": j.id, "name": j.contact.name if j.contact else "", "phone": j.phone,
              "status": j.status, "detail": j.detail, "at": stamp(j.started_at or j.created_at),
-             "seconds": j.duration_seconds}
+             "seconds": j.duration_seconds, "talking_since": stamp(j.answered_at)}
             for j in db.scalars(jobs.order_by(Job.id.desc()).limit(10))
         ],
     }  # fmt: skip
@@ -1749,6 +1751,9 @@ def caller(db: DB, call_id: Search, phone: Search = "", ours: Search = ""):
     account_id, agent, contact, job = match_call(db, call_id, excel.clean_phone(phone), ours)
     if account_id and not db.get(Account, account_id).active:
         agent = ""
+    if job and job.status == "calling" and not job.answered_at:  # the agent asks this when they pick up
+        job.answered_at = now()
+        db.commit()
     details = contact.details if contact else {}
     earlier = ""
     if contact and job:  # we are ringing them again, so the agent should know what was said

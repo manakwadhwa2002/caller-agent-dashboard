@@ -247,6 +247,7 @@ class Job(Base):
     requested_by: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(default=now)
     started_at: Mapped[datetime | None]
+    answered_at: Mapped[datetime | None]  # they picked up, so it is no longer ringing
     duration_seconds: Mapped[int] = mapped_column(default=0)
 
 
@@ -342,6 +343,7 @@ def _upgrade(connection):
     run = lambda sql: connection.execute(text(sql))  # noqa: E731
     run("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS plan JSONB")
     run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS phone_rate INTEGER")
+    run("ALTER TABLE app.call_jobs ADD COLUMN IF NOT EXISTS answered_at TIMESTAMP")
     run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS browser_rate INTEGER")
     run("ALTER TABLE app.talks ALTER COLUMN account_id DROP NOT NULL")
     run("ALTER TABLE app.talks ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT false")

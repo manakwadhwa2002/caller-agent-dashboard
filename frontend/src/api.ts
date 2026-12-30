@@ -137,6 +137,7 @@ export type FullLead = Lead & {
 export type Contact = {
   id: number; name: string; phone: string; details: Record<string, string>; notes: string; agreed: boolean;
   do_not_contact: boolean; call_state: string; last_called_at: string | null;
+  talking_since?: string | null; // set once they pick up
 };
 /** rate is credits a minute. one_at_a_time: credits are low, so no bulk calls. */
 export type Calling = { rate: number; one_at_a_time: boolean; on: boolean; off_because: string; numbers: PhoneNumber[]; open_now: boolean; start_hour: number; end_hour: number };

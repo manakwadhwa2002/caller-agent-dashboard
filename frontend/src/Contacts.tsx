@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, download, useAction, useKind, useLoad, type Calling, type Contact, type Page } from "./api";
 import { SearchBox, useFilters } from "./Client";
-import { CALL_STATE, callHours, Confirm, Empty, Loading, Notice, num, Pager, plural, when, CallFrom } from "./ui";
+import { CALL_STATE, CallState, callHours, Confirm, Empty, Loading, Notice, num, Pager, plural, when, CallFrom } from "./ui";
 
 type UploadRow = { id: number; at: string; filename: string; added: number; updated: number; skipped: number };
 type Data = {
@@ -59,7 +59,7 @@ export function Contacts() {
   const kind = useKind();
   const [number, setNumber] = useState(0);
   const f = useFilters();
-  const { data, error, reload, stale } = useLoad<Data>(`/contacts?${f.query}`, (d) => (d.states.queued || d.states.calling ? 5_000 : undefined));
+  const { data, error, reload, stale } = useLoad<Data>(`/contacts?${f.query}`, (d) => (d.states.queued || d.states.calling ? 3_000 : undefined));
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [ask, setAsk] = useState<Ask | null>(null);
   const [form, setForm] = useState<{ contact?: Contact } | null>(null);
@@ -159,7 +159,7 @@ export function Contacts() {
       {all > 0 && <>
         <div className="callbar">
           {waiting + live > 0 ? <>
-            <p><b>{live ? `Calling ${num(live)} now` : "Waiting to call"}</b>{waiting > 0 && `, ${num(waiting)} in line`}{!data.calling.open_now && `. Calls run ${callHours(data.calling)}.`}</p>
+            <p><b>{live ? `${plural(live, "call")} going on` : "Waiting to call"}</b>{waiting > 0 && `, ${num(waiting)} in line`}{!data.calling.open_now && `. Calls run ${callHours(data.calling)}.`}</p>
             {waiting > 0 && <button disabled={act.busy} onClick={() => act.run(async () => { await api("/calls/cancel", "POST"); setSaid("The line is cleared."); await reload(); })}>Clear the line</button>}
           </> : <p>{blocked || <><b>{num(data.fresh)}</b> ready to call. Calls run {callHours(data.calling)}.{single && ` ${oneOnly}.`}</>}</p>}
           <div className="row">
@@ -190,7 +190,7 @@ export function Contacts() {
                 <td data-label={kind.name_label} className="strong">{c.name || "–"}{c.notes && <small>{c.notes}</small>}</td>
                 <td data-label="Phone" className="mono">{c.phone}</td>
                 {kind.fields.map((x) => <td key={x.key} data-label={x.label}>{c.details[x.key] || "–"}</td>)}
-                <td data-label="Call">{c.do_not_contact ? "Asked not to be called" : !c.agreed ? "Hasn't agreed yet" : <span className={c.call_state === "calling" ? "live" : ""}>{CALL_STATE[c.call_state]}</span>}{c.last_called_at && <small>{when(c.last_called_at)}</small>}</td>
+                <td data-label="Call">{c.do_not_contact ? "Asked not to be called" : !c.agreed ? "Hasn't agreed yet" : <CallState state={c.call_state} since={c.talking_since} />}{c.last_called_at && <small>{when(c.last_called_at)}</small>}</td>
                 <td className="n"><span className="row-actions">
                   <button className="quiet" aria-label={`Change ${c.name || c.phone}`} onClick={() => setForm({ contact: c })}>Change</button>
                   <button className="quiet" disabled={c.do_not_contact || busyCall(c)} aria-label={`Delete ${c.name || c.phone}`} onClick={() => setAsk({ remove: c })}>Delete</button>

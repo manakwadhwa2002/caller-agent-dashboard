@@ -52,7 +52,13 @@ def test_a_call_from_start_to_finish(db, account, agent, add, credit, plivo):
     assert plivo.rang == ["+919800000001"]  # one at a time
     calling.tick(db, plivo, ALWAYS)
     assert len(plivo.rang) == 1
+    since = lambda: [c["talking_since"] for c in account.get("/api/contacts").json()["rows"]]  # noqa: E731
+    assert since() == [None, None]  # ringing
     assert agent.get("/api/agent/caller", params={"call_id": "call-1"}).json()["child_name"] == "Aarav"
+    picked_up = since()
+    assert picked_up[1] and not picked_up[0]  # talking
+    agent.get("/api/agent/caller", params={"call_id": "call-1"})
+    assert since() == picked_up  # asked twice, still from when they picked up
 
     # The agent's summary can arrive before Plivo's record. The parent is charged once, from the record.
     body = {"call_id": "call-1", "ended_at": "2026-12-29T10:00:00Z", "status": "warm", "score": 40,
