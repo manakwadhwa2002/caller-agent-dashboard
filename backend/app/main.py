@@ -1676,6 +1676,16 @@ def first_plan(agent: str, contact: Contact | None, call: FinishedCall) -> dict 
 
 @app.post("/api/agent/calls", dependencies=[Depends(agent_only)])
 def finished_call(db: DB, call: FinishedCall):
+    """Safe to send again. The same call may also be charged at this moment by the round that reads Plivo's results."""
+    for _ in range(3):
+        try:
+            return save_call(db, call)
+        except IntegrityError:  # the other one was first, so the next try finds what it saved
+            db.rollback()
+    raise HTTPException(503, "Busy. Send this call again.")
+
+
+def save_call(db: Session, call: FinishedCall) -> dict:
     phone = excel.clean_phone(call.caller)
     account_id, agent, contact, job = match_call(db, call.call_id, phone, call.ours, call.account)
     agent = call.agent or agent or "school"  # its number may have been unlinked during the call
@@ -1718,9 +1728,5 @@ def finished_call(db: DB, call: FinishedCall):
     db.add(lead)
     if contact and not job:
         contact.call_state, contact.last_called_at = "talked", lead.ended_at
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()  # the agent sent the same call twice at once
-        return {"lead_id": None, "new": False}
+    db.commit()
     return {"lead_id": lead.id, "new": True}

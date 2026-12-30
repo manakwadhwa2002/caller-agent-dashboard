@@ -1,4 +1,5 @@
 import io
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
@@ -8,7 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from app import main
-from app.db import Account, Contact, Job, LoginSession, PhoneNumber, User, now
+from app.db import Account, Contact, Entry, Job, LoginSession, PhoneNumber, User, now
 
 CALL = {
     "call_id": "c1", "ended_at": "2026-12-29T10:00:00+00:00", "caller": "919800000001", "duration_seconds": 61,
@@ -449,6 +450,37 @@ def test_every_wallet_change_is_audited(db, account, admin, agent, credit):
         with pytest.raises(DBAPIError), main.engine.begin() as sql:
             sql.execute(text(change))
     assert account.get("/api/admin/recharge").status_code == 404
+
+
+def test_the_same_call_ten_times_at_once(db, account, agent, credit):
+    credit(100)
+    with ThreadPoolExecutor(10) as pool:
+        replies = list(pool.map(lambda _: agent.post("/api/agent/calls", json=CALL), range(10)))
+    assert {reply.status_code for reply in replies} == {200}
+    assert sum(reply.json()["new"] for reply in replies) == 1
+    assert len({reply.json()["lead_id"] for reply in replies}) == 1
+    wallet = account.get("/api/wallet").json()
+    assert wallet["balance"] == 97 and wallet["page"]["total"] == 2
+
+
+def test_a_call_charged_meanwhile_is_still_saved(db, account, agent, credit, monkeypatch):
+    """The round that reads Plivo's results charges the call between our check and our charge."""
+    credit(100)
+    charge, raced = main.charge_call, []
+
+    def slow(session, *args):
+        if not raced:
+            raced.append(1)
+            charge(db, *args)
+            db.commit()
+            session.add(Entry(account_id=1, kind="call", units=-1, request_id="call:1:c1"))
+            session.flush()
+        return charge(session, *args)
+
+    monkeypatch.setattr(main, "charge_call", slow)
+    assert agent.post("/api/agent/calls", json=CALL).json()["new"]
+    assert len(account.get("/api/leads").json()["rows"]) == 1 and account.get("/api/me").status_code == 200
+    assert account.get("/api/wallet").json()["balance"] == 97
 
 
 def test_finding_accounts(db, admin, credit):
