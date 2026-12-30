@@ -405,7 +405,7 @@ function FundsLine() {
 }
 
 type OddLines = {
-  rows: { id: number; said: string; better: string; fixed: boolean; at: string; agent: string; account: string; account_id: number }[];
+  rows: { id: number; said: string; better: string; fixed: boolean; at: string; agent: string; account: string; account_id: number | null }[];
   page: Page; open: number; fixed: number; agents: { key: string; label: string }[];
 };
 
@@ -447,7 +447,7 @@ export function OddLinesPage() {
           <tbody>{data.rows.map((l) => <tr key={l.id}>
             <td data-label="The agent said" className="strong" lang="hi">{l.said}</td><td data-label="Sounds better" lang="hi">{l.better}</td>
             <td data-label="Agent">{l.agent || "–"}</td>
-            <td data-label="Call"><Link to={`/accounts/${l.account_id}`}>{l.account}</Link><small>{when(l.at)}</small></td>
+            <td data-label="Call">{l.account_id ? <Link to={`/accounts/${l.account_id}`}>{l.account}</Link> : "Admin test"}<small>{when(l.at)}</small></td>
             <td><button disabled={busy} onClick={() => mark(l.id)}>{fixed ? "Move back" : "Mark as fixed"}</button></td></tr>)}</tbody></table>
       )}
       <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />

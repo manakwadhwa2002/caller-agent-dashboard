@@ -62,8 +62,12 @@ async function connect(url: string, token: string, mic: MediaStream, sound: Audi
   };
 }
 
-export function Talk() {
-  const { data, reload } = useLoad<{ balance: number; agents: Agent[]; blocked: string; rate: number }>("/talk");
+type Setup = { agents: Agent[]; balance?: number; blocked?: string; rate?: number; minutes?: number };
+
+/** A call from the browser. An admin's call is a test of any agent, and charges nobody. */
+export function Talk({ admin = false }: { admin?: boolean }) {
+  const path = admin ? "/admin/talk" : "/talk";
+  const { data, error, reload } = useLoad<Setup>(path);
   const [choice, setChoice] = useState("");
   const agent = data?.agents.find((a) => a.key === choice) ?? data?.agents[0];
   const [state, setState] = useState<"idle" | "starting" | "live" | "ended">("idle");
@@ -87,7 +91,7 @@ export function Talk() {
     let mic: MediaStream | undefined;
     try {
       mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      const { token, url } = await api<{ token: string; url: string }>("/talk", "POST", { agent: agent!.key });
+      const { token, url } = await api<{ token: string; url: string }>(path, "POST", { agent: agent!.key });
       const opened = await connect(url, token, mic, sound, () => here.current && setState("live"), (why) => {
         call.current = null;
         if (!here.current) return;
@@ -108,14 +112,14 @@ export function Talk() {
   const live = state === "live";
   return (
     <>
-      <div className="title"><h1>Talk to your agent</h1></div>
+      <div className="title"><h1>{admin ? "Test an agent" : "Talk to your agent"}</h1></div>
       <section className="card talk">
         <svg viewBox="0 0 210 80" className={live ? "live" : ""} aria-hidden="true">
           {[0.35, 0.6, 0.85, 1, 0.85, 0.6, 0.35].map((share, i) => { const h = 8 + (live ? Math.min(1, level * 2.2) : 0.25) * share * 68; return <rect key={i} x={i * 30 + 8} y={40 - h / 2} width="14" height={h} rx="7" />; })}
         </svg>
         <p className="says" role="status">{state === "starting" ? "Connecting…" : live ? (muted ? "You're muted" : "The agent is listening") : state === "ended" ? "Call ended" : "Speak to the agent from this browser, with no phone call"}</p>
         {live && <p className="clock">{length(seconds)}</p>}
-        {state === "ended" && <p>If you spoke, it shows up in <Link to="/leads">Leads</Link> in about a minute.</p>}
+        {state === "ended" && (admin ? <p>If the agent said something odd, it shows up in <Link to="/odd-lines">Speech</Link> in about a minute.</p> : <p>If you spoke, it shows up in <Link to="/leads">Leads</Link> in about a minute.</p>)}
         {!live && state !== "starting" && data && data.agents.length > 1 && <label>Agent<select value={agent!.key} onChange={(e) => setChoice(e.target.value)}>{data.agents.map((a) => <option key={a.key} value={a.key}>{a.label}</option>)}</select></label>}
         {state === "idle" && data && <p>{agent ? "It talks just as it does on a phone call. Use headphones if you hear an echo." : "No agent is linked to your account yet. Your account manager can add one."}</p>}
         <Notice bad>{problem}</Notice>
@@ -125,7 +129,8 @@ export function Talk() {
             <button className="primary" onClick={() => call.current?.hangUp()}>End call</button>
           </> : <button className="primary" disabled={state === "starting" || !agent || !data || !!data.blocked} onClick={start}>{state === "ended" ? "Talk again" : "Start talking"}</button>}
         </div>
-        {data && <p className="dim">{data.blocked || `Each minute uses ${plural(data.rate, "credit")}. You have ${num(data.balance)}.`}</p>}
+        {data && <p className="dim">{admin ? `No account is charged and no lead is saved. It uses your Sarvam credits, and stops after ${data.minutes} minutes.` : data.blocked || `Each minute uses ${plural(data.rate!, "credit")}. You have ${num(data.balance!)}.`}</p>}
+        {!data && <Notice bad>{error}</Notice>}
       </section>
     </>
   );

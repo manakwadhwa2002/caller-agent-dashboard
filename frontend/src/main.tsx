@@ -108,7 +108,7 @@ function Shell({ user, signOut }: { user: User; signOut: () => void }) {
   const page = pathname.split("/")[1]; // opening a lead keeps the list where it was
   useEffect(() => { window.scrollTo(0, 0); }, [page]);
   const links = user.must_change_password ? [] : user.admin
-    ? [["/", "Accounts"], ["/explore", "Explore"], ["/recharge", "Recharge"], ["/links", "Numbers"], ["/odd-lines", "Speech"]]
+    ? [["/", "Accounts"], ["/explore", "Explore"], ["/recharge", "Recharge"], ["/links", "Numbers"], ["/odd-lines", "Speech"], ["/talk", "Talk"]]
     : [["/", "Home"], ["/leads", "Leads"], ["/contacts", "Contacts"], ["/talk", "Talk"], ["/numbers", "Numbers"], ["/wallet", "Wallet"]];
   return (
     <>
@@ -164,6 +164,7 @@ function App() {
           <Route path="/recharge" element={<Recharge />} />
           <Route path="/links" element={<LinksPage />} />
           <Route path="/odd-lines" element={<OddLinesPage />} />
+          <Route path="/talk" element={<Talk admin />} />
           <Route path="/accounts/new" element={<NewAccount />} />
           <Route path="/accounts/:id" element={<AccountPage />} />
           <Route path="*" element={lost} />

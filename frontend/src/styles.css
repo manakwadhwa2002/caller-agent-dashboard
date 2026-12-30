@@ -335,4 +335,5 @@ button.danger { color: #a3260f; } button.danger:hover:not(:disabled) { backgroun
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 button.link { min-height: 0; padding: 12px 2px; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; box-shadow: none; }
-@media (max-width: 359px) { .bar nav { gap: 0; } .bar nav a { font-size: 13px; padding: 0 2px; } }
+@media (max-width: 429px) { .bar nav { gap: 0; } .bar nav a { font-size: 13.5px; padding: 0 2px; } }
+@media (max-width: 359px) { .bar nav a { font-size: 12px; padding: 0 1px; } }

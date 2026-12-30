@@ -415,6 +415,29 @@ def test_browser_call(db, account, agent, credit):
     assert db.scalar(select(Entry.units).where(Entry.kind == "call")) == -225
 
 
+def test_admin_talks_to_an_agent(db, admin, account, agent, credit, monkeypatch):
+    monkeypatch.setattr(main, "TALK_URL", "wss://agent.test/talk")
+    credit(100)
+    assert [a["key"] for a in admin.get("/api/admin/talk").json()["agents"]] == ["school", "growth"]
+    assert account.post("/api/admin/talk", json={"agent": "school"}).status_code == 404
+    assert admin.post("/api/admin/talk", json={"agent": "nobody"}).status_code == 400
+    token = admin.post("/api/admin/talk", json={"agent": "growth"}).json()["token"]
+    claimed = agent.post("/api/agent/talk", json={"token": token}).json()
+    assert (claimed["agent"], claimed["account"], claimed["seconds"]) == ("growth", None, 300)
+    assert agent.post("/api/agent/talk", json={"token": token}).status_code == 404
+    # Nobody is charged and no lead is saved, but odd lines are kept, once
+    call = {"call_id": claimed["call_id"], "ended_at": "2026-12-29T10:00:00Z", "status": "hot", "agent": "growth",
+            "duration_seconds": 61, "transcript": [{"speaker": "caller", "text": "hello"}],
+            "intent": "do_not_contact", "odd_lines": [{"said": "a", "better": "b"}]}  # fmt: skip
+    assert [agent.post("/api/agent/calls", json=call).json()["new"] for _ in range(2)] == [True, False]
+    assert not db.scalars(select(Lead)).all() and account.get("/api/wallet").json()["balance"] == 100
+    page = admin.get("/api/admin/odd-lines?agent=growth").json()
+    assert [(row["said"], row["account"], row["account_id"]) for row in page["rows"]] == [("a", "", None)]
+    assert admin.get("/api/admin/odd-lines?q=account").json()["rows"] == []
+    codes = [admin.post("/api/admin/talk", json={"agent": "school"}).status_code for _ in range(10)]
+    assert codes == [200] * 9 + [429]
+
+
 def test_browser_pass_expires_and_is_limited(db, account, agent, credit):
     credit()
     token = account.post("/api/talk", json={"agent": "school"}).json()["token"]

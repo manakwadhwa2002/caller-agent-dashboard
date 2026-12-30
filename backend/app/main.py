@@ -60,6 +60,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 PAGE, SHORT_PAGE, ACCOUNTS_PAGE = 50, 10, 20
 MAIL_WAIT = timedelta(minutes=2)  # an email still "sending" after this has failed
 MAX_TALK_SECONDS = 300
+ADMIN_TALK_SECONDS = 300  # a test uses our own Sarvam credits
 NOT_CALLABLE = ("do_not_contact", "wrong_number")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -804,14 +805,16 @@ def start_talk(db: DB, user: AccountUser, form: TalkForm):
         raise HTTPException(503, "Browser calls aren't set up on the server yet.")
     if low := too_low(balance(db, user.account_id)):
         raise HTTPException(400, low)
-    recent = select(Talk.call_id).where(
-        Talk.account_id == user.account_id, Talk.created_at > now() - timedelta(minutes=10)
-    )
+    return new_talk(db, user, form.agent, Talk.account_id == user.account_id)
+
+
+def new_talk(db: Session, user: User, agent: str, same) -> dict:
+    recent = select(Talk.call_id).where(same, Talk.created_at > now() - timedelta(minutes=10))
     if count(db, recent) >= 10:
         raise HTTPException(429, "That's a lot of calls in a short time. Try again in 10 minutes.")
     token = secrets.token_urlsafe(32)
     call_id = f"web-{secrets.token_hex(12)}"
-    db.add(Talk(call_id=call_id, account_id=user.account_id, created_by=user.email, agent=form.agent,
+    db.add(Talk(call_id=call_id, account_id=user.account_id, created_by=user.email, agent=agent,
                 token_hash=security.digest(token)))  # fmt: skip
     db.commit()
     return {"token": token, "url": TALK_URL}
@@ -1348,25 +1351,40 @@ def funds_json(fresh: bool) -> list[dict]:
     return [service | {"at": stamp(service["at"])} for service in money.look(call_settings, fresh)]
 
 
+@admin.get("/talk")
+def who_admin_talks_to(user: AdminUser):
+    return {"agents": [agent_json(agent) for agent in AGENTS], "minutes": ADMIN_TALK_SECONDS // 60}
+
+
+@admin.post("/talk")
+def start_admin_talk(db: DB, user: AdminUser, form: TalkForm):
+    """A test of any agent. It charges no account and saves no lead."""
+    if form.agent not in AGENTS:
+        raise HTTPException(400, "Choose an agent.")
+    if not TALK_URL.startswith("ws"):
+        raise HTTPException(503, "Browser calls aren't set up on the server yet.")
+    return new_talk(db, user, form.agent, and_(Talk.account_id.is_(None), Talk.created_by == user.email))
+
+
 @admin.get("/odd-lines")
 def odd_lines(db: DB, user: AdminUser, agent: Search = "", fixed: bool = False, q: Search = "", p: PageNumber = 1):
     """What the agents said that sounded unnatural. Never what the caller said."""
-    query = select(OddLine).join(OddLine.lead).join(Account, Account.id == Lead.account_id)
+    query = select(OddLine).outerjoin(OddLine.lead).outerjoin(Account, Account.id == Lead.account_id)
     if agent in AGENTS:
-        query = query.where(Lead.agent == agent)
+        query = query.where(OddLine.agent == agent)
     if q := q.strip():
         query = query.where(or_(*(f.ilike(like(q), escape="\\") for f in (OddLine.said, OddLine.better, Account.name))))
     counts = {state: count(db, query.where(OddLine.fixed == state)) for state in (False, True)}
     query = query.where(OddLine.fixed == fixed).options(selectinload(OddLine.lead))
-    rows, page = paged(db, query.order_by(Lead.ended_at.desc(), OddLine.id), p)
-    names = dict(
-        db.execute(select(Account.id, Account.name).where(Account.id.in_({r.lead.account_id for r in rows}))).all()
-    )
+    rows, page = paged(db, query.order_by(OddLine.at.desc(), OddLine.id), p)
+    owners = {row.lead.account_id for row in rows if row.lead}
+    names = dict(db.execute(select(Account.id, Account.name).where(Account.id.in_(owners))).all())
     return {
         "rows": [
-            {"id": row.id, "said": row.said, "better": row.better, "fixed": row.fixed, "at": stamp(row.lead.ended_at),
-             "agent": AGENTS[row.lead.agent].label if row.lead.agent in AGENTS else "", 
-             "account": names[row.lead.account_id], "account_id": row.lead.account_id}
+            {"id": row.id, "said": row.said, "better": row.better, "fixed": row.fixed, "at": stamp(row.at),
+             "agent": AGENTS[row.agent].label if row.agent in AGENTS else "",
+             "account": names[row.lead.account_id] if row.lead else "",
+             "account_id": row.lead.account_id if row.lead else None}
             for row in rows
         ],
         "page": page, "open": counts[False], "fixed": counts[True],
@@ -1714,6 +1732,9 @@ def claim_talk(db: DB, form: TalkToken):
     if not talk or talk.started or talk.created_at < now() - timedelta(minutes=1):
         raise HTTPException(404, "This call has expired. Start it again.")
     talk.started = True
+    if talk.account_id is None:
+        db.commit()
+        return {"call_id": talk.call_id, "agent": talk.agent, "account": None, "seconds": ADMIN_TALK_SECONDS}
     row = db.get(Account, talk.account_id)
     seconds = min(MAX_TALK_SECONDS, balance(db, row.id) * 60 // BROWSER_RATE)
     db.commit()
@@ -1788,6 +1809,14 @@ def finished_call(db: DB, call: FinishedCall):
 
 
 def save_call(db: Session, call: FinishedCall) -> dict:
+    talk = db.get(Talk, call.call_id, with_for_update=True)
+    if talk and talk.account_id is None:  # an admin's test: only how the agent talked is kept
+        new, talk.done = not talk.done, True
+        if new:
+            lines = [OddLine(agent=talk.agent, said=line.said, better=line.better) for line in call.odd_lines]
+            db.add_all(lines)
+        db.commit()
+        return {"lead_id": None, "new": new}
     phone = excel.clean_phone(call.caller)
     account_id, agent, contact, job = match_call(db, call.call_id, phone, call.ours, call.account)
     agent = call.agent or agent or "school"  # its number may have been unlinked during the call
@@ -1828,7 +1857,9 @@ def save_call(db: Session, call: FinishedCall) -> dict:
         summary=call.call_summary, transcript=[line.model_dump() for line in call.transcript],
     )  # fmt: skip
     db.add(lead)
-    db.add_all(OddLine(lead=lead, said=line.said, better=line.better) for line in call.odd_lines)
+    db.add_all(
+        OddLine(lead=lead, agent=agent, at=lead.ended_at, said=line.said, better=line.better) for line in call.odd_lines
+    )
     if contact and not job:
         contact.call_state, contact.last_called_at = "talked", lead.ended_at
     db.commit()

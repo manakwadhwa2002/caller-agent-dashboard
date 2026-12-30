@@ -282,8 +282,10 @@ class OddLine(Base):
 
     __tablename__ = "odd_lines"
     id: Mapped[int] = mapped_column(primary_key=True)
-    lead_id: Mapped[int] = mapped_column(ForeignKey("app.leads.id", ondelete="CASCADE"), index=True)
-    lead: Mapped[Lead] = relationship()
+    lead_id: Mapped[int | None] = mapped_column(ForeignKey("app.leads.id", ondelete="CASCADE"), index=True)
+    lead: Mapped[Lead | None] = relationship()  # none: an admin's test
+    agent: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    at: Mapped[datetime] = mapped_column(default=now, server_default=text("timezone('utc', now())"))
     said: Mapped[str] = mapped_column(String(500))
     better: Mapped[str] = mapped_column(String(500))
     fixed: Mapped[bool] = mapped_column(default=False, index=True)
@@ -322,18 +324,25 @@ class Talk(Base):
 
     __tablename__ = "talks"
     call_id: Mapped[str] = mapped_column(String(100), primary_key=True)
-    account_id: Mapped[int] = mapped_column(ForeignKey("app.accounts.id"), index=True)
+    # Empty when an admin tests an agent: nobody is charged and no lead is saved
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("app.accounts.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(default=now)
     created_by: Mapped[str] = mapped_column(String(200), default="")
     agent: Mapped[str] = mapped_column(String(20), default="")
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     started: Mapped[bool] = mapped_column(default=False)
+    done: Mapped[bool] = mapped_column(default=False, server_default="false")  # an admin's test that was saved
 
 
 def _upgrade(connection):
     """For databases made by an earlier version. Safe to run every time."""
     run = lambda sql: connection.execute(text(sql))  # noqa: E731
     run("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS plan JSONB")
+    run("ALTER TABLE app.talks ALTER COLUMN account_id DROP NOT NULL")
+    run("ALTER TABLE app.talks ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT false")
+    run("ALTER TABLE app.odd_lines ALTER COLUMN lead_id DROP NOT NULL")
+    run("ALTER TABLE app.odd_lines ADD COLUMN IF NOT EXISTS agent VARCHAR(20) NOT NULL DEFAULT ''")
+    run("ALTER TABLE app.odd_lines ADD COLUMN IF NOT EXISTS at TIMESTAMP NOT NULL DEFAULT timezone('utc', now())")
     run("ALTER TABLE app.users ADD COLUMN IF NOT EXISTS mail_state VARCHAR(10) NOT NULL DEFAULT ''")
     run("ALTER TABLE app.users ADD COLUMN IF NOT EXISTS mail_at TIMESTAMP")
     # Agents used to belong to accounts, and an account had one number
