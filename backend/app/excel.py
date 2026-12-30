@@ -102,6 +102,8 @@ def template(kind: Kind) -> bytes:
         "grade": "10",
         "company": "Sharma Traders",
         "purpose": "Visit on Friday",
+        "school_name": "New Era School",
+        "admissions": "120",
     }
     rows = [
         ("Column", "What to write"),
@@ -111,7 +113,7 @@ def template(kind: Kind) -> bytes:
         ("Limit", f"Up to {MAX_ROWS:,} rows and 5 MB in one file."),
         ("Same number again", "Uploading a number you already have updates that contact."),
         ("", ""),
-        ("Example", " | ".join(sample[c[1]] for c in every)),
+        ("Example", " | ".join(sample.get(c[1], "") for c in every)),
     ]
     for index, (left, right) in enumerate(rows, 1):
         guide.cell(index, 1, left).font = BOLD

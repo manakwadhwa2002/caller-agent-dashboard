@@ -8,7 +8,7 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
-from app import main
+from app import excel, kinds, main
 from app.db import Account, Contact, Entry, Job, LoginSession, PhoneNumber, User, now
 
 CALL = {
@@ -118,6 +118,13 @@ def test_only_our_website_may_read_replies(db):
 
 
 # --- Excel
+
+
+def test_every_kind_of_account_gets_a_template_with_an_example():
+    for kind in [*kinds.AGENTS.values(), *kinds.FORMS.values(), kinds.form_for(list(kinds.AGENTS), "school")]:
+        guide = load_workbook(io.BytesIO(excel.template(kind)))["How to fill"]
+        example = next(row[1].value for row in guide.iter_rows() if row[0].value == "Example")
+        assert all(part.strip() for part in example.split(" | ")), (kind, example)
 
 
 def test_template_comes_back_in(account):
