@@ -252,6 +252,15 @@ def token_in(message) -> str:
     return re.search(r"#/reset\?token=(\S+)", message.get_body(("plain",)).get_content())[1]
 
 
+def test_login_email_is_complete():
+    for new in (True, False):
+        message = mailer.password_email("a&b@x.test", "abc", new)
+        plain, page = (message.get_body((kind,)).get_content() for kind in ("plain", "html"))
+        assert "#/reset?token=abc" in plain and page.count("#/reset?token=abc") == 1
+        assert "a&amp;b@x.test" in page and "<img" not in page and "{" not in page
+        assert message["Message-ID"] and message["Date"]
+
+
 def test_forgotten_password(db, account, outbox):
     nobody = Client(main.app)
     assert nobody.post("/api/password/forgot", json={"email": "who@x.test"}).json() == {}
@@ -287,7 +296,7 @@ def test_reset_emails_are_limited(db, outbox):
 
 def test_new_account_gets_an_email(admin, outbox):
     made = admin.post("/api/admin/accounts", json={"type": "school", "name": "C", "email": "c@x.test"}).json()
-    assert made["password"] == "" and "login is ready" in outbox[0]["Subject"]
+    assert made["password"] == "" and outbox[0]["Subject"] == "Set up your Caller Agent login"
     client = Client(main.app)
     client.post("/api/password/reset", json={"token": token_in(outbox[0]), "new": "a longer one"})
     assert client.login("c@x.test", "a longer one").get("/api/dashboard").status_code == 200
