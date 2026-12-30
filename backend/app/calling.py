@@ -63,8 +63,20 @@ class Settings:
             raise SystemExit(f"CALLS_ENABLED=1 also needs {', '.join(missing)} in .env")
         return settings
 
-    def open_now(self, account_id: int) -> bool:
-        return account_id in self.any_time or self.start_hour <= datetime.now(IST).hour < self.end_hour
+    def usual_hours(self, account_id: int) -> tuple[int, int]:
+        """In minutes after midnight, in India."""
+        return (0, 24 * 60) if account_id in self.any_time else (self.start_hour * 60, self.end_hour * 60)
+
+    def hours(self, account: Account) -> tuple[int, int]:
+        """What an admin chose for this account, or the usual hours."""
+        if account.call_from is None or account.call_until is None:
+            return self.usual_hours(account.id)
+        return account.call_from, account.call_until
+
+    def open_now(self, account: Account) -> bool:
+        start, end = self.hours(account)
+        clock = datetime.now(IST)
+        return start <= clock.hour * 60 + clock.minute < end
 
 
 class Plivo:
@@ -202,9 +214,9 @@ def _check_results(db: Session, plivo):
 def _next_job(db: Session, settings: Settings) -> tuple[Job, str] | None:
     """The oldest call that may be made now, and our number for it. Rules are checked again, as things change."""
     for job in db.scalars(select(Job).where(Job.status == "queued").order_by(Job.id)):
-        if not settings.open_now(job.account_id):
-            continue
         account = db.get(Account, job.account_id)
+        if not settings.open_now(account):
+            continue
         contact = job.contact
         if not contact or contact.do_not_contact or not contact.agreed:
             _finish(db, job, "cancelled", "They can no longer be called.")

@@ -445,6 +445,7 @@ def too_low(left: int) -> str:
 
 def calling_json(db: Session, account_row: Account) -> dict:
     numbers = numbers_of(db, account_row.id)
+    start, end = call_settings.hours(account_row)
     off = ""
     if not numbers:
         off = "No phone number is linked to this account. Your account manager can link one."
@@ -456,8 +457,8 @@ def calling_json(db: Session, account_row: Account) -> dict:
         "on": not off, "off_because": off, "rate": credits(rates(account_row)[0]),
         "one_at_a_time": balance(db, account_row.id) < ONE_AT_A_TIME,
         "numbers": [number_json(number) for number in numbers],
-        "open_now": call_settings.open_now(account_row.id),
-        "start_hour": call_settings.start_hour, "end_hour": call_settings.end_hour,
+        "open_now": call_settings.open_now(account_row),
+        "start_hour": start / 60, "end_hour": end / 60,  # 10.5 is 10:30 am
     }  # fmt: skip
 
 
@@ -1377,6 +1378,7 @@ def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
             "browser": credits(row.browser_rate) if row.browser_rate else None,
             "standard_phone": credits(PHONE_RATE), "standard_browser": credits(BROWSER_RATE),
         },
+        "hours": {"own": row.call_from is not None, "usual": [m / 60 for m in call_settings.usual_hours(row.id)]},
         "entries": entries(db, row.id, p, admin=True),
         "jobs": [
             {"id": j.id, "name": j.contact.name if j.contact else "", "phone": j.phone,
@@ -1591,6 +1593,13 @@ def send_recharge_email(db: DB, user: AdminUser, entry_id: int):
 Rate = Annotated[float | None, Field(ge=0.1, le=100, allow_inf_nan=False)]
 
 
+class CallHours(BaseModel):
+    """In India's time. 10.5 is 10:30 am, and 24 is the end of the day."""
+
+    start: float = Field(ge=0, le=23.5, multiple_of=0.5)
+    end: float = Field(ge=0.5, le=24, multiple_of=0.5)
+
+
 class AccountSettings(BaseModel):
     """Only what is sent is changed."""
 
@@ -1598,6 +1607,7 @@ class AccountSettings(BaseModel):
     can_call: bool | None = None
     phone_rate: Rate = None  # credits a minute. Sent empty, it goes back to the standard rate.
     browser_rate: Rate = None
+    call_hours: CallHours | None = None  # sent empty, it goes back to the usual hours
 
 
 @admin.patch("/accounts/{account_id}")
@@ -1611,6 +1621,12 @@ def change_account(db: DB, user: AdminUser, account_id: int, form: AccountSettin
         rate = getattr(form, name)
         setattr(row, name, None if rate is None else round(rate * CREDIT))
         log.info("Account %s: %s set to %s by %s", row.id, name, rate, user.email)
+    if "call_hours" in form.model_fields_set:
+        hours = form.call_hours
+        if hours and hours.start >= hours.end:
+            raise HTTPException(400, "The last call time must be later than the first.")
+        row.call_from, row.call_until = (int(hours.start * 60), int(hours.end * 60)) if hours else (None, None)
+        log.info("Account %s: calling hours set to %s by %s", row.id, hours, user.email)
     if not (row.active and row.can_call):
         calling.cancel_queued(db, row.id)
     db.commit()

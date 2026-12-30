@@ -1,7 +1,7 @@
 import { useContext, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, FundsContext, useAction, type Service, useLoad, type Agent, type Calling, type Entry, type Kind, type Links, type Mail, type Page, type PhoneNumber, type Account, type Status } from "./api";
-import { CallFrom, CallState, callHours, Confirm, day, Empty, Heat, length, Loading, Notice, num, Pager, plural, WalletRows, when } from "./ui";
+import { CallFrom, CallState, callHours, Confirm, day, Empty, Heat, hour, length, Loading, Notice, num, Pager, plural, WalletRows, when } from "./ui";
 import { SearchBox, useFilters } from "./Client";
 
 /** The words for each type of account. */
@@ -185,6 +185,7 @@ type Detail = Account & {
   calling: Calling & { server_on: boolean }; used: number; entries: { rows: Entry[]; page: Page }; mail: { state: Mail; at: string | null }; jobs: Job[];
   kind: Kind; free: PhoneNumber[]; agents: Agent[];
   rates: { phone: number | null; browser: number | null; standard_phone: number; standard_browser: number };
+  hours: { own: boolean; usual: [number, number] };
 };
 
 /** What a minute costs this account. An empty box means the standard rate. */
@@ -214,6 +215,46 @@ function RatesCard({ account: s, done }: { account: Detail; done: () => Promise<
       </form>
       <Notice bad>{error}</Notice>
       {saved && same && <Notice>Rates saved.</Notice>}
+    </section>
+  );
+}
+
+const TIMES = Array.from({ length: 49 }, (_, i) => i / 2);
+
+/** When this account may call people, in India's time. */
+function HoursCard({ account: s, done }: { account: Detail; done: () => Promise<unknown> }) {
+  const { own, usual } = s.hours;
+  const [chosen, setChosen] = useState(own);
+  const [start, setStart] = useState(s.calling.start_hour);
+  const [end, setEnd] = useState(s.calling.end_hour);
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  const usually = callHours({ ...s.calling, start_hour: usual[0], end_hour: usual[1] });
+  const same = chosen === own && (!chosen || (start === s.calling.start_hour && end === s.calling.end_hour));
+  const save = () => run(async () => {
+    await api(`/admin/accounts/${s.id}`, "PATCH", { call_hours: chosen ? { start, end } : null });
+    await done(); setSaved(true);
+  });
+  const pick = (label: string, value: number, set: (v: number) => void, times: number[]) => (
+    <label>{label}<select value={value} disabled={busy} onChange={(e) => { set(Number(e.target.value)); setSaved(false); }}>
+      {times.map((t) => <option key={t} value={t}>{t === 0 ? "midnight" : hour(t)}</option>)}</select></label>
+  );
+  return (
+    <section className="panel">
+      <h2>Calling hours</h2>
+      <p className="dim">When {s.name} can call people, in India time (IST). Calls lined up outside these hours wait until they open. If calls are waiting now, they start as soon as the new hours allow it.</p>
+      <form className="rates" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        <label>Hours<select value={chosen ? "own" : "usual"} disabled={busy} onChange={(e) => { setChosen(e.target.value === "own"); setSaved(false); }}>
+          <option value="usual">Usual ({usually})</option><option value="own">Choose hours</option></select></label>
+        {chosen && <>
+          {pick("Calls start from", start, (v) => { setStart(v); if (end <= v) setEnd(v + 0.5); }, TIMES.slice(0, -1))}
+          {pick("No new calls after", end, setEnd, TIMES.filter((t) => t > start))}
+        </>}
+        <button className="primary" disabled={busy || same}>Save hours</button>
+      </form>
+      {chosen && (start < 9 || end > 21) && <Notice bad>This allows calls between 9 pm and 9 am. India's telecom rules don't allow promotional calls then.</Notice>}
+      <Notice bad>{error}</Notice>
+      {saved && same && <Notice>Saved. {s.name} can call {callHours(s.calling)}.</Notice>}
     </section>
   );
 }
@@ -280,6 +321,7 @@ export function AccountPage() {
       <Setup account={s} />
       <NumbersCard account={s} done={reload} />
       <RatesCard key={s.id} account={s} done={reload} />
+      <HoursCard key={`hours${s.id}`} account={s} done={reload} />
       <section className="panel account">
           <h2>Account</h2>
           <dl><div><dt>Type</dt><dd>{s.type}</dd></div>

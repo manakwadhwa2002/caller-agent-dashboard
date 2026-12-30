@@ -59,6 +59,9 @@ class Account(Base):
     # What a minute costs this account, in units, set by an admin. Empty means the standard rate.
     phone_rate: Mapped[int | None]
     browser_rate: Mapped[int | None]
+    # When it may call, in minutes after midnight in India. Both empty means the usual hours.
+    call_from: Mapped[int | None]
+    call_until: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -345,6 +348,8 @@ def _upgrade(connection):
     run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS phone_rate INTEGER")
     run("ALTER TABLE app.call_jobs ADD COLUMN IF NOT EXISTS answered_at TIMESTAMP")
     run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS browser_rate INTEGER")
+    run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS call_from INTEGER")
+    run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS call_until INTEGER")
     run("ALTER TABLE app.talks ALTER COLUMN account_id DROP NOT NULL")
     run("ALTER TABLE app.talks ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT false")
     run("ALTER TABLE app.odd_lines ALTER COLUMN lead_id DROP NOT NULL")

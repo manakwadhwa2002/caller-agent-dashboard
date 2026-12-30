@@ -37,8 +37,9 @@ export const day = (iso: string) => dateOnly.format(new Date(iso));
 export const num = (n: number) => n.toLocaleString("en-IN");
 export const length = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
-const hour = (h: number) => `${h % 12 || 12} ${h < 12 ? "am" : "pm"}`;
-export const callHours = (c: Calling) => `${hour(c.start_hour)} to ${hour(c.end_hour)}`;
+/** 10.5 is 10:30 am, and 24 is midnight at the end of the day. */
+export const hour = (h: number) => (h === 24 ? "midnight" : `${Math.floor(h) % 12 || 12}${h % 1 ? ":30" : ""} ${h < 12 ? "am" : "pm"}`);
+export const callHours = (c: Calling) => (c.start_hour === 0 && c.end_hour === 24 ? "at any time" : `${hour(c.start_hour)} to ${hour(c.end_hour)}`);
 
 export function Heat({ status }: { status: Status }) {
   return <span className={`heat ${status}`}><i aria-hidden="true" />{STATUS[status]}</span>;
