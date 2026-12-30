@@ -28,6 +28,8 @@ def score(intent: str, concern: str, whatsapp: bool) -> tuple[int, str]:
 def rationale(intent: str, concern: str, whatsapp: bool) -> str:
     if intent in NO_FOLLOW_UP:
         return f"{REASONS[intent]}, so this lead scores 0."
+    if intent == "hung_up":
+        return "They hung up before the conversation started, so there is nothing to score."
     parts = []
     if intent in INTENT_POINTS:
         parts.append(f"{REASONS[intent]} (+{INTENT_POINTS[intent]})")
@@ -55,5 +57,6 @@ def next_step(intent: str, whatsapp: bool, number: str, plan: bool = False, meet
         "callback": ("Call them back", "Check the conversation for a time that suits them."),
         "declined": ("No follow-up needed", "They weren't interested this time."),
         "do_not_contact": ("Don't contact them again", "We won't call this number again."),
+        "hung_up": ("Try them again later", "They hung up early, so call at another time or message them yourself."),
         "wrong_number": ("Check this number", "Correct it or delete it in Contacts."),
     }.get(intent, ("Call to find out what they need", "The call ended before they said."))

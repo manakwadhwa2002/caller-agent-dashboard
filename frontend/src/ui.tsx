@@ -4,7 +4,7 @@ import type { Calling, Entry, Page, PhoneNumber, Status } from "./api";
 export const STATUS: Record<Status, string> = { hot: "Hot", warm: "Warm", cold: "Cold", needs_review: "Check" };
 export const INTENT: Record<string, string> = {
   booking_requested: "Wants to book", details_requested: "Wants details", callback: "Call back later",
-  declined: "Not interested", do_not_contact: "Don't contact again", wrong_number: "Wrong number", "": "Not clear",
+  declined: "Not interested", do_not_contact: "Don't contact again", wrong_number: "Wrong number", hung_up: "Hung up early", "": "Not clear",
 };
 export const CONCERN: Record<string, string> = {
   stress: "Exam stress", digital: "Phone and screens", revision: "Preparation",

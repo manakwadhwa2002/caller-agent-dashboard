@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app import excel, kinds, main
-from app.db import Account, Contact, Entry, Job, LoginSession, PhoneNumber, User, now
+from app.db import Account, Contact, Entry, Job, LoginSession, PhoneNumber, User, balance, now
 
 CALL = {
     "call_id": "c1", "ended_at": "2026-12-29T10:00:00+00:00", "caller": "919800000001", "duration_seconds": 61,
@@ -642,3 +642,40 @@ def test_admin_sees_an_accounts_leads(admin, account, agent, add):
     assert admin.get(f"/api/admin/accounts/2/leads/{lead['id']}").status_code == 404  # another account's
     assert admin.get("/api/admin/accounts/99/leads").status_code == 404
     assert account.get(path).status_code == 404 and account.get(f"{path}/{lead['id']}").status_code == 404
+
+
+def test_one_lead_per_person_with_every_call(db, admin, account, other, agent, add):
+    add(details={"child_name": "Aarav"})
+    post = lambda **more: agent.post("/api/agent/calls", json=CALL | more).json()["lead_id"]  # noqa: E731
+    talk = post(status="warm", intent="callback", ended_at="2026-12-29T10:00:00Z", call_summary="Wants fees")
+    before = balance(db, 1)
+    said = [{"speaker": "agent", "text": "Namaste"}, {"speaker": "caller", "text": "Hello."}]
+    short = post(call_id="c2", status="cold", intent="hung_up", score=0, whatsapp_consent=False, call_summary="",
+                 ended_at="2026-12-29T14:00:00Z", duration_seconds=11, transcript=said, pain_point=None)  # fmt: skip
+    db.expire_all()
+    assert balance(db, 1) == before  # they rang us and hung up, which was never charged
+    row, *more = account.get("/api/leads").json()["rows"]
+    # The short call is there, but doesn't hide that they want a callback
+    assert not more and (row["id"], row["status"], row["calls"]) == (talk, "warm", 2)
+    assert row["last_call"].startswith("2026-12-29T14:00") and row["ended_at"].startswith("2026-12-29T10:00")
+    for lead in (talk, short):
+        full = account.get(f"/api/leads/{lead}").json()
+        assert [c["id"] for c in full["history"]] == [short, talk]
+    assert full["transcript"] == said and full["intent"] == "hung_up" and "hung up" in full["rationale"]
+    counts = account.get("/api/dashboard").json()["counts"]
+    assert (counts["warm"], counts["cold"]) == (1, 0) and account.get("/api/leads?status=cold").json()["rows"] == []
+    assert load_workbook(io.BytesIO(account.get("/api/leads/download").content)).active.max_row == 3  # both calls
+    assert admin.get(f"/api/admin/accounts/1/leads/{short}").json()["history"] == full["history"]
+
+    newest = post(call_id="c3", status="hot", ended_at="2026-12-29T15:00:00Z", call_summary="Booked")
+    rows = account.get("/api/leads?q=wants fees").json()["rows"]  # words from an earlier call find them too
+    assert [(r["id"], r["status"], r["calls"]) for r in rows] == [(newest, "hot", 3)]
+    seen = next(a for a in admin.get("/api/admin/overview").json()["accounts"] if a["id"] == 1)
+    assert (seen["calls"], seen["hot"]) == (3, 1)
+
+    stranger = post(call_id="c4", caller="919800000009", status="cold", intent="hung_up")  # only ever hung up
+    rows = account.get("/api/leads").json()["rows"]
+    assert (rows[1]["id"], rows[1]["calls"]) == (stranger, 1) or (rows[0]["id"], rows[0]["calls"]) == (stranger, 1)
+    hidden = [post(call_id=f"h{n}", caller="") for n in range(2)]  # nobody's number, so never joined together
+    assert [account.get(f"/api/leads/{h}").json()["history"][0]["id"] for h in hidden] == hidden
+    assert account.get("/api/leads").json()["page"]["total"] == 4 and other.get("/api/leads").json()["rows"] == []

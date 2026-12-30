@@ -7,20 +7,20 @@ import { CONCERN, Heat, INTENT, length, Loading, Notice, plural, Score, STATUS, 
 const SENT: Record<string, string> = { sent: "sent", failed: "not sent", unclear: "may have been sent", sending: "being sent" };
 
 /** One lead, sliding in over the list. */
-export function LeadPanel({ path, readOnly, info, onClose, onChanged }: { path: string; readOnly: boolean; info?: FollowUpInfo; onClose: () => void; onChanged: () => void }) {
-  const { data, error, reload } = useLoad<FullLead>(path);
+export function LeadPanel({ path, open, readOnly, info, onClose, onChanged }: { path: string; open: (call: number) => void; readOnly: boolean; info?: FollowUpInfo; onClose: () => void; onChanged: () => void }) {
+  const { data, error, stale, reload } = useLoad<FullLead>(path);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const close = () => dialog.current?.close();
   return (
     <dialog ref={dialog} className="drawer" aria-label="Lead" onClose={onClose} onClick={(e) => e.target === e.currentTarget && close()}>
-      <div className="drawer-in">{data ? <Lead key={data.id} first={data} readOnly={readOnly} info={info} close={close} onChanged={onChanged} />
+      <div className={stale ? "drawer-in stale" : "drawer-in"}>{data ? <Lead key={data.id} first={data} open={open} readOnly={readOnly} info={info} close={close} onChanged={onChanged} />
         : <><div className="row end"><button className="icon" aria-label="Close" onClick={close}>✕</button></div><Loading error={error} retry={reload} /></>}</div>
     </dialog>
   );
 }
 
-function Lead({ first, readOnly, info, close, onChanged }: { first: FullLead; readOnly: boolean; info?: FollowUpInfo; close: () => void; onChanged: () => void }) {
+function Lead({ first, open, readOnly, info, close, onChanged }: { first: FullLead; open: (call: number) => void; readOnly: boolean; info?: FollowUpInfo; close: () => void; onChanged: () => void }) {
   const [lead, setLead] = useState(first);
   const { kind } = lead; // the agent that took this call
   const [form, setForm] = useState({ status: lead.status, note: lead.note, followed_up: lead.followed_up, intent: lead.intent, concern: lead.concern });
@@ -79,10 +79,19 @@ function Lead({ first, readOnly, info, close, onChanged }: { first: FullLead; re
       </header>
       <Notice bad>{error}</Notice><Notice>{said}</Notice>
 
+      {lead.history.length > 1 && <section>
+        <div className="lead-head"><h3>{plural(lead.history.length, "call")} with this person</h3><span>Choose one to see its conversation</span></div>
+        <ul className="calls">{lead.history.map((c) => (
+          <li key={c.id}><button aria-pressed={c.id === lead.id} onClick={() => c.id !== lead.id && open(c.id)}>
+            <b>{when(c.ended_at)}</b><span>{c.seconds ? `${length(c.seconds)} min` : "–"}</span><Heat status={c.status} /><small>{INTENT[c.intent]}</small>
+          </button></li>
+        ))}</ul>
+      </section>}
+
       <div className="lead-main">
         <section className="tan">
           <h3 className="label">AI summary and score</h3>
-          <p className="says">{lead.summary || "There's no summary for this call. Read the conversation below."}</p>
+          <p className="says">{lead.summary || (lead.intent === "hung_up" ? "They hung up before talking." : "There's no summary for this call. Read the conversation below.")}</p>
           <p>{lead.rationale}</p>
           {lead.status !== lead.agent_status && <p>The agent first marked this {STATUS[lead.agent_status].toLowerCase()}.</p>}
         </section>
@@ -104,7 +113,7 @@ function Lead({ first, readOnly, info, close, onChanged }: { first: FullLead; re
         <input type="search" aria-label="Filter the conversation" placeholder="Filter conversation" value={filter} onChange={(e) => setFilter(e.target.value)} /></div>
       <ol className="chat" tabIndex={0} aria-label="Conversation">
         {lines.map((l, i) => <li key={i} className={l.speaker}><span>{l.speaker === "caller" ? kind.person : "Voice agent"}</span><p>{l.text}</p></li>)}
-        {!lines.length && <li className="none">Nothing matches “{filter}”.</li>}
+        {!lines.length && <li className="none">{lead.transcript.length ? `Nothing matches “${filter}”.` : "Nothing was said on this call."}</li>}
       </ol>
 
       {readOnly ? <>

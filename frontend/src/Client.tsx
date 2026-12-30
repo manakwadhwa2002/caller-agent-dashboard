@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { download, useAction, useLoad, type Entry, type Lead, type Page, type FollowUpInfo, type Kind, type Status, useKind } from "./api";
-import { CONCERN, Empty, Heat, INTENT, length, Loading, Notice, num, Pager, plural, STATUS, WalletRows, when, Score } from "./ui";
+import { CONCERN, Empty, Heat, INTENT, Loading, Notice, num, Pager, plural, STATUS, WalletRows, when, Score } from "./ui";
 import { FollowUp } from "./FollowUp";
 import { LeadPanel } from "./LeadPanel";
 import { Wave } from "./Wave";
@@ -42,7 +42,7 @@ export function Dashboard() {
       <div className="title"><h1>Overview</h1><div className="row"><Link className="button" to="/talk">Talk to your agent</Link><Link className="button primary" to="/contacts">Add contacts</Link></div></div>
       <ul className="tiles">
         <li className="hot"><Link to="/leads?status=hot"><span>Hot leads</span><b>{num(data.counts.hot)}</b><small>{data.waiting.length ? `${num(data.waiting.length)}${data.waiting.length === 6 ? " or more" : ""} to follow up` : "All followed up"}</small></Link></li>
-        <li><Link to="/leads"><span>Calls</span><b>{num(total)}</b><small>{num(data.counts.warm)} warm, {num(data.counts.cold)} cold</small></Link></li>
+        <li><Link to="/leads"><span>All leads</span><b>{num(total)}</b><small>{num(data.counts.warm)} warm, {num(data.counts.cold)} cold</small></Link></li>
         <li><Link to="/contacts?state=new"><span>Ready to call</span><b>{num(data.to_call)}</b><small>of {plural(data.contacts, "contact")}</small></Link></li>
         <li className="mint"><Link to="/wallet"><span>Credits left</span><b>{num(data.balance)}</b><small>{data.balance < 5 ? "Top up to call" : data.balance < 10 ? "Running low: one call at a time" : "1 credit is ₹1"}</small></Link></li>
       </ul>
@@ -124,14 +124,14 @@ export function Leads({ admin = false }: { admin?: boolean }) {
         <SearchBox label="Search name, number or summary" value={f.get("q")} onSearch={(q) => f.set({ q })} />
       </div>
       {!data ? <Loading error={error} retry={reload} /> : !data.rows.length ? (
-        <Empty title={filtered ? "No leads match" : "No leads yet"}><p>{filtered ? "Try another status or period." : "Each finished call becomes a lead here."}</p></Empty>
+        <Empty title={filtered ? "No leads match" : "No leads yet"}><p>{filtered ? "Try another status or period." : "Everyone we talk to shows up here, with all their calls."}</p></Empty>
       ) : (
         <>
         {!admin && chosen.length < data.rows.length && <button className="phone-only" onClick={() => setPicked(new Set(data.rows.map((l) => l.id)))}>Select all on this page</button>}
         {chosen.length > 0 && data.follow_up && <div className="callbar picked"><p><b>{plural(chosen.length, "lead")} selected</b></p>
           <FollowUp leads={chosen} info={data.follow_up} onDone={async (text) => { setSaid(text); setPicked(new Set()); await reload(); }} /></div>}
         <table className={stale ? "stale" : ""}>
-          <thead><tr>{!admin && <th className="tick"><input type="checkbox" aria-label="Select every lead on this page" checked={chosen.length === data.rows.length} onChange={(e) => setPicked(new Set(e.target.checked ? data.rows.map((l) => l.id) : []))} /></th>}<th>Score</th><th>Status</th><th>{kind.name_label}</th><th>What they want</th><th>What they said</th><th>Called</th><th className="n">Length</th></tr></thead>
+          <thead><tr>{!admin && <th className="tick"><input type="checkbox" aria-label="Select every lead on this page" checked={chosen.length === data.rows.length} onChange={(e) => setPicked(new Set(e.target.checked ? data.rows.map((l) => l.id) : []))} /></th>}<th>Score</th><th>Status</th><th>{kind.name_label}</th><th>What they want</th><th>What they said</th><th>Last call</th><th className="n">Calls</th></tr></thead>
           <tbody>
             {data.rows.map((l) => (
               <tr key={l.id}>
@@ -140,9 +140,9 @@ export function Leads({ admin = false }: { admin?: boolean }) {
                 <td data-label="Status"><Heat status={l.status} />{l.followed_up && <small className="done">Followed up</small>}{l.messaged && <small className="done">WhatsApp sent</small>}</td>
                 <td data-label={kind.name_label}><Link className="strong stretch" to={`${base}/${l.id}?${f.query}`}>{l.name || l.phone || "Unknown caller"}</Link>{kind.fields[0] && l.details[kind.fields[0].key] && <small>{l.details[kind.fields[0].key]}</small>}</td>
                 <td data-label="What they want">{INTENT[l.intent] ?? "Not clear"}<small>{CONCERN[l.concern]}</small></td>
-                <td data-label="What they said" className="wide">{l.summary || "–"}</td>
-                <td data-label="Called">{when(l.ended_at)}</td>
-                <td data-label="Length" className="n">{l.seconds ? length(l.seconds) : "–"}</td>
+                <td data-label="What they said" className="wide">{l.summary || (l.intent === "hung_up" ? "They hung up before talking" : "–")}</td>
+                <td data-label="Last call">{when(l.last_call ?? l.ended_at)}</td>
+                <td data-label="Calls" className="n">{num(l.calls ?? 1)}</td>
               </tr>
             ))}
           </tbody>
@@ -150,7 +150,7 @@ export function Leads({ admin = false }: { admin?: boolean }) {
         </>
       )}
       {data && <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />}
-      {id && <LeadPanel key={id} path={`${from}/${id}`} readOnly={admin} info={data?.follow_up} onClose={() => navigate(`${base}?${f.query}`)} onChanged={reload} />}
+      {id && <LeadPanel path={`${from}/${id}`} open={(call) => navigate(`${base}/${call}?${f.query}`, { replace: true })} readOnly={admin} info={data?.follow_up} onClose={() => navigate(`${base}?${f.query}`)} onChanged={reload} />}
     </>
   );
 }

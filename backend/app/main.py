@@ -108,6 +108,7 @@ INTENT = {
     "declined": "Not interested",
     "do_not_contact": "Don't contact again",
     "wrong_number": "Wrong number",
+    "hung_up": "Hung up early",
     "": "Not clear",
 }
 CONCERN = {
@@ -349,6 +350,35 @@ def channel(db: Session, lead: Lead) -> str:
     return "Outgoing call" if placed else "Incoming call"
 
 
+def same_person(lead: Lead):
+    """All calls with this lead's person. Without a phone number, only this one."""
+    return and_(Lead.account_id == lead.account_id, Lead.phone == lead.phone if lead.phone else Lead.id == lead.id)
+
+
+def history(db: Session, lead: Lead) -> list[dict]:
+    """Every call with this person, newest first."""
+    calls = db.scalars(select(Lead).where(same_person(lead)).order_by(Lead.ended_at.desc(), Lead.id.desc()).limit(50))
+    return [
+        {"id": c.id, "ended_at": stamp(c.ended_at), "seconds": c.duration_seconds, "status": c.status,
+         "intent": c.intent, "summary": c.summary}
+        for c in calls
+    ]  # fmt: skip
+
+
+def people(*accounts: int):
+    """One row per person: the call that stands for them (id), how many there were, and when the last one was.
+    That is their latest call, but someone who hung up early keeps what an earlier call found out."""
+    who = func.coalesce(func.nullif(Lead.phone, ""), Lead.call_id)
+    group = {"partition_by": (Lead.account_id, who)}
+    best = ((Lead.intent == "hung_up").asc(), Lead.ended_at.desc(), Lead.id.desc())
+    ranked = select(
+        Lead.id, who.label("who"), func.count().over(**group).label("calls"),
+        func.max(Lead.ended_at).over(**group).label("last"),
+        func.row_number().over(**group, order_by=best).label("place"),
+    ).where(Lead.account_id.in_(accounts)).subquery()  # fmt: skip
+    return select(ranked).where(ranked.c.place == 1).subquery()
+
+
 def whatsapp_number(lead: Lead) -> str:
     """The number they agreed to get WhatsApp messages on, or nothing."""
     blocked = lead.intent == "do_not_contact" or (lead.contact and lead.contact.do_not_contact)
@@ -382,7 +412,7 @@ def lead_json(lead: Lead, db: Session | None = None) -> dict:
             "whatsapp": lead.whatsapp_number if lead.whatsapp_consent else "",
             "do_not_contact": bool(contact and contact.do_not_contact),
             "agent_status": lead.agent_status, "credits": credits(lead.units), "note": lead.note,
-            "transcript": lead.transcript,
+            "transcript": lead.transcript, "history": history(db, lead),
             "plan": lead.plan if kind.makes_plan else None,
             "messages": [
                 {"id": m.id, "at": stamp(m.created_at), "kind": m.kind, "status": m.status, "detail": m.detail}
@@ -397,7 +427,8 @@ def count(db: Session, query) -> int:
 
 
 def status_counts(db: Session, account_id: int) -> dict:
-    query = select(Lead.status, func.count()).where(Lead.account_id == account_id).group_by(Lead.status)
+    person = people(account_id)
+    query = select(Lead.status, func.count()).join(person, person.c.id == Lead.id).group_by(Lead.status)
     return dict.fromkeys(STATUS, 0) | dict(db.execute(query).all())
 
 
@@ -445,6 +476,7 @@ def my_numbers(db: DB, user: AccountUser):
 
 @account.get("/dashboard")
 def dashboard(db: DB, user: AccountUser):
+    person = people(user.account_id)
     leads = (
         select(Lead)
         .where(Lead.account_id == user.account_id)
@@ -456,7 +488,10 @@ def dashboard(db: DB, user: AccountUser):
         "counts": status_counts(db, user.account_id),
         "recent": [lead_json(lead) for lead in db.scalars(leads.limit(60))],
         "waiting": [
-            lead_json(lead) for lead in db.scalars(leads.where(Lead.status == "hot", ~Lead.followed_up).limit(6))
+            lead_json(lead)
+            for lead in db.scalars(
+                leads.join(person, person.c.id == Lead.id).where(Lead.status == "hot", ~Lead.followed_up).limit(6)
+            )
         ],
         "contacts": count(db, select(Contact.id).where(Contact.account_id == user.account_id)),
         "to_call": count(db, fresh_contacts(user.account_id)),
@@ -470,20 +505,24 @@ def like(text: str) -> str:
 
 
 def lead_query(account_id: int, status: str, q: str, days: int):
+    """People, each with how many calls they had and when the last one was."""
+    person = people(account_id)
     query = (
-        select(Lead)
-        .where(Lead.account_id == account_id)
+        select(Lead, person.c.calls, person.c.last)
+        .join(person, person.c.id == Lead.id)
         .outerjoin(Lead.contact)
         .options(selectinload(Lead.contact))
-        .order_by(Lead.ended_at.desc(), Lead.id.desc())
+        .order_by(person.c.last.desc(), Lead.id.desc())
     )
     if status in STATUS:
         query = query.where(Lead.status == status)
     if q := q.strip():
+        matches = lambda field: field.ilike(like(q), escape="\\")  # noqa: E731
+        earlier = select(Lead.phone).where(Lead.account_id == account_id, Lead.phone != "", matches(Lead.summary))
         fields = (Contact.name, *DETAILS, Lead.phone, Lead.summary)
-        query = query.where(or_(*(f.ilike(like(q), escape="\\") for f in fields)))
+        query = query.where(or_(*map(matches, fields), Lead.phone.in_(earlier)))
     if days:
-        query = query.where(Lead.ended_at >= now() - timedelta(days=days))
+        query = query.where(person.c.last >= now() - timedelta(days=days))
     return query
 
 
@@ -501,10 +540,18 @@ PageNumber = Annotated[int, Query(ge=1, le=10_000)]
 
 
 def lead_page(db: Session, account_id: int, status: str, q: str, days: int, p: int) -> dict:
-    rows, page = paged(db, lead_query(account_id, status, q, days), p)
-    messaged = select(Message.lead_id).where(Message.lead_id.in_([lead.id for lead in rows]), Message.status == "sent")
+    query = lead_query(account_id, status, q, days)
+    ids, page = paged(db, query.with_only_columns(Lead.id), p)
+    rows = db.execute(query.where(Lead.id.in_(ids))).all()
+    messaged = select(Message.lead_id).where(Message.lead_id.in_(ids), Message.status == "sent")
     messaged = set(db.scalars(messaged))
-    return {"rows": [lead_json(lead) | {"messaged": lead.id in messaged} for lead in rows], "page": page}
+    return {
+        "rows": [
+            lead_json(lead) | {"messaged": lead.id in messaged, "calls": calls, "last_call": stamp(last)}
+            for lead, calls, last in rows
+        ],
+        "page": page,
+    }
 
 
 @account.get("/leads")
@@ -519,9 +566,16 @@ def list_leads(db: DB, user: AccountUser, status: Search = "", q: Search = "", d
 
 @account.get("/leads/download")
 def download_leads(db: DB, user: AccountUser, status: Search = "", q: Search = "", days: Days = 0):
+    """Every call of the people in the list, so no conversation is left out."""
     kind = account_kind(db, user.account)
     rows = []
-    for lead in db.scalars(lead_query(user.account_id, status, q, days).limit(20_000)):
+    found = lead_query(user.account_id, status, q, days).order_by(None).subquery()
+    calls = select(Lead).where(
+        Lead.account_id == user.account_id,
+        or_(Lead.id.in_(select(found.c.id)), Lead.phone.in_(select(found.c.phone).where(found.c.phone != ""))),
+    )
+    calls = calls.options(selectinload(Lead.contact)).order_by(Lead.ended_at.desc(), Lead.id.desc())
+    for lead in db.scalars(calls.limit(20_000)):
         contact = lead.contact
         said = [line["text"] for line in lead.transcript if line["speaker"] == "caller"]
         talk = [
@@ -1169,6 +1223,7 @@ def overview(
 ):  # fmt: skip
     found, page = paged(db, account_query(kind, state, q), p, ACCOUNTS_PAGE)
     ids = [row.id for row in found]
+    person = people(*ids)
     logins = {login.account_id: login for login in db.scalars(select(User).where(User.account_id.in_(ids)))}
     types = dict(db.execute(select(Account.kind, func.count()).group_by(Account.kind)).all())
     per_account = select(Entry.account_id, func.sum(Entry.units)).group_by(Entry.account_id)
@@ -1178,11 +1233,11 @@ def overview(
         for row in db.execute(
             select(
                 Lead.account_id,
-                func.count().label("calls"),
+                func.sum(person.c.calls).label("calls"),
                 func.sum(case((Lead.status == "hot", 1), else_=0)).label("hot"),
-                func.max(Lead.ended_at).label("last"),
+                func.max(person.c.last).label("last"),
             )
-            .where(Lead.account_id.in_(ids))
+            .join(person, person.c.id == Lead.id)
             .group_by(Lead.account_id)
         )
     }
@@ -1891,7 +1946,9 @@ def save_call(db: Session, call: FinishedCall) -> dict:
         contact.do_not_contact = True
         calling.cancel_queued(db, account_id, contact.id)
 
-    if job:  # Plivo's own record decides the length, and may already be in
+    if intent == "hung_up" and not job:  # they rang us and hung up at once, which isn't charged
+        seconds, units = call.duration_seconds, 0
+    elif job:  # Plivo's own record decides the length, and may already be in
         seconds, units = job.duration_seconds, 0
         if seconds:
             units = charge_call(db, account_id, call.call_id, seconds, "")

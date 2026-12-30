@@ -264,7 +264,7 @@ export function AccountPage() {
       <div className="card mint balance"><span>Credits in the wallet</span><b>{num(s.balance)}</b><small>{num(s.used)} used on calls this month. 1 credit is ₹1, and a phone minute uses {num(s.calling.rate)}.</small></div>
       <section className="card">
         <div className="head"><h2>Leads</h2>{calls > 0 && <Link to={`/accounts/${s.id}/leads`}>See all {num(calls)}</Link>}</div>
-        {!calls ? <p className="dim pad">No calls yet. Each finished call becomes a lead here.</p> : <ul className="counts">
+        {!calls ? <p className="dim pad">No calls yet. Everyone they talk to shows up here.</p> : <ul className="counts">
           {(["hot", "warm", "cold", "needs_review"] as Status[]).map((status) => (
             <li key={status}><Link to={`/accounts/${s.id}/leads?status=${status}`}>
               <Heat status={status} />

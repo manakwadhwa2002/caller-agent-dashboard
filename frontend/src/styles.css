@@ -124,7 +124,7 @@ rect.bar.needs_review { fill: var(--bg); stroke: var(--dim); vector-effect: non-
 
 /* Tables */
 table { width: 100%; border-collapse: collapse; }
-table.stale { opacity: .5; }
+table.stale, .drawer-in.stale { opacity: .5; }
 th { padding: 10px 16px 10px 0; text-align: left; font-weight: 450; font-size: 13px; color: var(--dim); border-bottom: 1px solid var(--edge); white-space: nowrap; }
 td { position: relative; padding: 13px 16px 13px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 tbody tr { position: relative; }
@@ -307,6 +307,12 @@ button.wa { background: var(--mint); border-color: var(--mint-line); color: var(
 .sent { display: grid; gap: 8px; } .sent li { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--raise); } .sent b { font-weight: 550; } .sent time { color: var(--dim); } .sent small { width: 100%; }
 .dialog-body label { color: var(--strong); }
 .login .links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; }
+
+.calls { display: grid; gap: 8px; margin-top: 10px; max-height: 236px; overflow: auto; }
+.calls button { display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto minmax(0, 1fr); align-items: center; gap: 4px 16px; width: 100%; height: auto; padding: 11px 16px; text-align: left; font-weight: 400; background: var(--raise); }
+.calls .heat { justify-self: start; }
+.calls button[aria-pressed="true"] { border-color: #f0c48c; background: #fbdcb4; } .calls b { font-weight: 600; } .calls small { text-align: right; }
+@media (max-width: 520px) { .calls button { grid-template-columns: 1fr auto; } .calls small { text-align: left; } }
 
 .phone-only { display: none; } @media (max-width: 820px) { .phone-only { display: inline-flex; justify-self: start; } }
 
