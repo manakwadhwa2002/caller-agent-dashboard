@@ -361,12 +361,12 @@ def test_agent_gets_names(agent, add):
 def test_wallet(admin, account):
     url = "/api/admin/accounts/1/wallet"
     add = {"form_id": "form-0001", "action": "add", "credits": 100}
-    assert admin.post(url, json=add).json() == {"balance": 100}
-    assert admin.post(url, json=add).json() == {"balance": 100}  # double click
+    assert admin.post(url, json=add).json() == {"balance": 100, "mail": "off"}
+    assert admin.post(url, json=add).json() == {"balance": 100, "mail": ""}  # double click
     take = {"form_id": "form-0002", "action": "remove", "credits": 101, "note": "Mistake"}
     assert admin.post(url, json=take).status_code == 400
     assert admin.post(url, json=take | {"credits": 1, "note": ""}).status_code == 400
-    assert admin.post(url, json=take | {"credits": 1}).json() == {"balance": 99}
+    assert admin.post(url, json=take | {"credits": 1}).json() == {"balance": 99, "mail": ""}
     assert admin.post(url, json=add | {"form_id": "form-0003", "credits": -5}).status_code == 422
     seen = account.get("/api/wallet").json()
     assert seen["balance"] == 99 and len(seen["rows"]) == 2 and "by" not in seen["rows"][0]
@@ -481,6 +481,30 @@ def test_a_call_charged_meanwhile_is_still_saved(db, account, agent, credit, mon
     assert agent.post("/api/agent/calls", json=CALL).json()["new"]
     assert len(account.get("/api/leads").json()["rows"]) == 1 and account.get("/api/me").status_code == 200
     assert account.get("/api/wallet").json()["balance"] == 97
+
+
+def test_odd_lines(admin, account, agent, credit):
+    credit(100)
+    lines = [{"said": "सुनकर तसल्ली हुई", "better": "चलो बढ़िया"}, {"said": "शुभकामनाएँ", "better": "all the best"}]
+    for _ in range(2):  # sent twice, saved once
+        assert agent.post("/api/agent/calls", json=CALL | {"odd_lines": lines, "agent": "growth"}).status_code == 200
+    get = lambda query="": admin.get(f"/api/admin/odd-lines?{query}").json()  # noqa: E731
+    page = get()
+    assert [row["said"] for row in page["rows"]] == [line["said"] for line in lines] and page["open"] == 2
+    assert page["rows"][0]["account"] == "Account A" and "Haan" not in str(page)
+    assert get("agent=school")["open"] == 0 and get("agent=growth&q=best")["page"]["total"] == 1
+
+    link = f"/api/admin/odd-lines/{page['rows'][0]['id']}"
+    assert admin.patch(link, json={"fixed": True}).status_code == 200
+    assert (get()["open"], get()["fixed"], len(get("fixed=true")["rows"])) == (1, 1, 1)
+    assert admin.patch("/api/admin/odd-lines/999", json={"fixed": True}).status_code == 404
+    assert account.get("/api/admin/odd-lines").status_code == 404
+    assert "तसल्ली" not in account.get("/api/leads").text
+
+    # They go with the account, and calls without any are fine
+    assert agent.post("/api/agent/calls", json=CALL | {"call_id": "c2"}).json()["new"]
+    assert admin.request("DELETE", "/api/admin/accounts/1", json={"name": "Account A"}).status_code == 200
+    assert get()["open"] == get()["fixed"] == 0
 
 
 def test_finding_accounts(db, admin, credit):

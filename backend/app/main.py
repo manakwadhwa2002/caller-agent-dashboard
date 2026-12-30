@@ -37,7 +37,9 @@ from .db import (
     Job,
     Lead,
     Message,
+    OddLine,
     PhoneNumber,
+    RechargeEmail,
     Talk,
     Upload,
     User,
@@ -1325,6 +1327,7 @@ def recharge(db: DB, user: AdminUser, q: Search = "", what: Search = "", p: Page
         fields = (WalletAudit.account_name, WalletAudit.note, WalletAudit.changed_by)
         changes = changes.where(or_(*(f.ilike(like(q), escape="\\") for f in fields)))
     rows, page = paged(db, changes, p, SHORT_PAGE)
+    mail = recharge_mail(db, [a.entry_id for a in rows if a.kind == "topup" and a.action == "INSERT"])
     return {
         "accounts": [
             {"id": a.id, "name": a.name, "balance": credits(left.get(a.id, 0))}
@@ -1333,7 +1336,8 @@ def recharge(db: DB, user: AdminUser, q: Search = "", what: Search = "", p: Page
         "rows": [
             {"id": a.id, "at": stamp(a.at), "action": a.action, "account": a.account_name, "kind": a.kind,
              "credits": credits(a.change), "after": credits(a.balance_after), "note": a.note,
-             "by": a.changed_by, "source": a.source}
+             "by": a.changed_by, "source": a.source, "entry": a.entry_id,
+             "mail": mail.get(a.entry_id, "") if a.action == "INSERT" else ""}
             for a in rows
         ],
         "page": page,
@@ -1342,6 +1346,46 @@ def recharge(db: DB, user: AdminUser, q: Search = "", what: Search = "", p: Page
 
 def funds_json(fresh: bool) -> list[dict]:
     return [service | {"at": stamp(service["at"])} for service in money.look(call_settings, fresh)]
+
+
+@admin.get("/odd-lines")
+def odd_lines(db: DB, user: AdminUser, agent: Search = "", fixed: bool = False, q: Search = "", p: PageNumber = 1):
+    """What the agents said that sounded unnatural. Never what the caller said."""
+    query = select(OddLine).join(OddLine.lead).join(Account, Account.id == Lead.account_id)
+    if agent in AGENTS:
+        query = query.where(Lead.agent == agent)
+    if q := q.strip():
+        query = query.where(or_(*(f.ilike(like(q), escape="\\") for f in (OddLine.said, OddLine.better, Account.name))))
+    counts = {state: count(db, query.where(OddLine.fixed == state)) for state in (False, True)}
+    query = query.where(OddLine.fixed == fixed).options(selectinload(OddLine.lead))
+    rows, page = paged(db, query.order_by(Lead.ended_at.desc(), OddLine.id), p)
+    names = dict(
+        db.execute(select(Account.id, Account.name).where(Account.id.in_({r.lead.account_id for r in rows}))).all()
+    )
+    return {
+        "rows": [
+            {"id": row.id, "said": row.said, "better": row.better, "fixed": row.fixed, "at": stamp(row.lead.ended_at),
+             "agent": AGENTS[row.lead.agent].label if row.lead.agent in AGENTS else "", 
+             "account": names[row.lead.account_id], "account_id": row.lead.account_id}
+            for row in rows
+        ],
+        "page": page, "open": counts[False], "fixed": counts[True],
+        "agents": [{"key": key, "label": each.label} for key, each in AGENTS.items()],
+    }  # fmt: skip
+
+
+class OddLineChange(BaseModel):
+    fixed: bool
+
+
+@admin.patch("/odd-lines/{line_id}")
+def change_odd_line(db: DB, user: AdminUser, line_id: int, form: OddLineChange):
+    row = db.get(OddLine, line_id)
+    if not row:
+        raise HTTPException(404, "This line is no longer here.")
+    row.fixed = form.fixed
+    db.commit()
+    return {"ok": True}
 
 
 @admin.get("/funds")
@@ -1360,23 +1404,75 @@ def change_wallet(db: DB, user: AdminUser, account_id: int, form: WalletChange):
     row = find_account(db, account_id, lock=True)  # one wallet change at a time
     note, units = form.note.strip(), CREDIT * form.credits
     request_id = f"form:{form.form_id}"
-    if db.scalar(select(Entry.id).where(Entry.request_id == request_id)):
-        return {"balance": credits(balance(db, row.id))}
+    if known := db.scalar(select(Entry.id).where(Entry.request_id == request_id)):
+        return {"balance": credits(balance(db, row.id)), "mail": recharge_mail(db, [known]).get(known, "")}
     if form.action == "remove":
         if not note:
             raise HTTPException(400, "Say why you're removing credits. The account will see it.")
         if units > balance(db, row.id):
             raise HTTPException(400, "That's more than the wallet holds.")
         units = -units
-    db.add(
-        Entry(
-            account_id=row.id, kind="adjustment" if units < 0 else "topup", units=units,
-            note=note,
-            created_by=user.email, request_id=request_id,
-        )
+    entry = Entry(
+        account_id=row.id, kind="adjustment" if units < 0 else "topup", units=units,
+        note=note, created_by=user.email, request_id=request_id,
     )  # fmt: skip
+    db.add(entry)
+    db.flush()
+    left = balance(db, row.id)
+    db.commit()  # the change is saved whatever happens to the email
+    mail = email_recharge(db, entry, row, left) if units > 0 else ""
+    return {"balance": credits(left), "mail": mail}
+
+
+def email_recharge(db: Session, entry: Entry, row: Account, left: int) -> str:
+    """Tells the account about a saved recharge, in the background."""
+    login = db.scalar(select(User).where(User.account_id == row.id))
+    if not login or not mailer.ready():
+        return "off"
+    started = datetime.now(timezone.utc).replace(tzinfo=None)  # exact, to tell two emails apart
+    db.merge(RechargeEmail(entry_id=entry.id, state="sending", at=started))
+    day = entry.created_at.replace(tzinfo=timezone.utc).astimezone(IST).strftime("%-d %b %Y")
+    words = (login.email, row.name, credits(entry.units), credits(left), day, entry.note)
     db.commit()
-    return {"balance": credits(balance(db, row.id))}
+    mail_queue.submit(deliver_recharge, entry.id, started, words)
+    return "sending"
+
+
+def deliver_recharge(entry_id: int, started: datetime, words: tuple):
+    try:
+        sent = mailer.send(mailer.recharge_email(*words))
+    except Exception:
+        log.exception("Recharge email for wallet entry %s failed", entry_id)
+        sent = False
+    with Session(engine) as db:
+        same = (RechargeEmail.entry_id == entry_id, RechargeEmail.at == started)
+        db.execute(update(RechargeEmail).where(*same).values(state="sent" if sent else "failed"))
+        db.commit()
+
+
+def recharge_mail(db: Session, entry_ids: list[int]) -> dict[int, str]:
+    rows = db.scalars(select(RechargeEmail).where(RechargeEmail.entry_id.in_(entry_ids)))
+    old = now() - MAIL_WAIT  # the server may have stopped in the middle of sending
+    return {row.entry_id: "failed" if row.state == "sending" and row.at < old else row.state for row in rows}
+
+
+@admin.post("/recharge/{entry_id}/email")
+def send_recharge_email(db: DB, user: AdminUser, entry_id: int):
+    """Again, after it failed. It gives the balance right after that recharge."""
+    entry = db.get(Entry, entry_id)
+    if not entry or entry.kind != "topup":
+        raise HTTPException(404, "This recharge is no longer here.")
+    if not mailer.ready():
+        raise HTTPException(503, "Email isn't set up on the server.")
+    if recharge_mail(db, [entry_id]).get(entry_id) != "failed":
+        raise HTTPException(409, "This email was already sent, or is on its way.")
+    made = select(WalletAudit.balance_after).where(WalletAudit.entry_id == entry_id, WalletAudit.action == "INSERT")
+    left = db.scalar(made)
+    return {
+        "mail": email_recharge(
+            db, entry, find_account(db, entry.account_id), balance(db, entry.account_id) if left is None else left
+        )
+    }
 
 
 class AccountSettings(BaseModel):
@@ -1639,6 +1735,11 @@ class Line(BaseModel):
     text: str = Field(max_length=5000)
 
 
+class FoundLine(BaseModel):
+    said: str = Field(min_length=1, max_length=500)
+    better: str = Field(min_length=1, max_length=500)
+
+
 class FinishedCall(BaseModel):
     call_id: str = Field(min_length=1, max_length=100)
     ended_at: AwareDatetime
@@ -1658,6 +1759,7 @@ class FinishedCall(BaseModel):
     score: int = Field(0, ge=0, le=100)
     status: Literal["hot", "warm", "cold", "needs_review"]
     transcript: list[Line] = Field(max_length=500)
+    odd_lines: list[FoundLine] = Field([], max_length=3)
 
 
 def first_plan(agent: str, contact: Contact | None, call: FinishedCall) -> dict | None:
@@ -1726,6 +1828,7 @@ def save_call(db: Session, call: FinishedCall) -> dict:
         summary=call.call_summary, transcript=[line.model_dump() for line in call.transcript],
     )  # fmt: skip
     db.add(lead)
+    db.add_all(OddLine(lead=lead, said=line.said, better=line.better) for line in call.odd_lines)
     if contact and not job:
         contact.call_state, contact.last_called_at = "talked", lead.ended_at
     db.commit()

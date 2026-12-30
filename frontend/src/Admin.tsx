@@ -384,7 +384,7 @@ export function LinksPage() {
   );
 }
 
-type Change = { id: number; at: string; action: string; account: string; kind: string; credits: number; after: number; note: string; by: string; source: string };
+type Change = { id: number; at: string; action: string; account: string; kind: string; credits: number; after: number; note: string; by: string; source: string; entry: number; mail: Mail };
 /** What is left at Plivo. Sarvam has no way to ask, so there is a link. */
 function FundsLine() {
   const { services, checking, check } = useContext(FundsContext);
@@ -404,6 +404,57 @@ function FundsLine() {
   );
 }
 
+type OddLines = {
+  rows: { id: number; said: string; better: string; fixed: boolean; at: string; agent: string; account: string; account_id: number }[];
+  page: Page; open: number; fixed: number; agents: { key: string; label: string }[];
+};
+
+/** Lines the agents said that sounded unnatural, to help tune how they talk. */
+export function OddLinesPage() {
+  const f = useFilters();
+  const { data, error, reload, stale } = useLoad<OddLines>(`/admin/odd-lines?${f.query}`, () => 30_000);
+  const { busy, error: failed, run } = useAction();
+  const [copied, setCopied] = useState("");
+  if (!data) return <Loading error={error} retry={reload} />;
+  const fixed = f.get("fixed") === "true";
+  const filtered = !!(f.get("agent") || f.get("q"));
+  const mark = (id: number) => run(async () => { setCopied(""); await api(`/admin/odd-lines/${id}`, "PATCH", { fixed: !fixed }); await reload(); });
+  const copy = () => run(async () => {
+    await navigator.clipboard.writeText(data.rows.map((l) => `${l.agent}: ${l.said} → ${l.better}`).join("\n"));
+    setCopied(`${plural(data.rows.length, "line")} copied.`);
+  });
+  return (
+    <>
+      <div className="title"><h1>Speech</h1>{data.rows.length > 0 && <button disabled={busy} onClick={copy}>Copy this page</button>}</div>
+      <p className="lede">After each call, the AI picks out lines the agent said that sound unnatural and suggests a better one. It can be wrong. Marking a line as fixed only moves it to Fixed. It doesn't change how the agent talks.</p>
+      <Notice bad>{failed}</Notice><Notice>{copied}</Notice>
+      <div className="filters">
+        <div className="tabs" role="group" aria-label="Show">
+          <button aria-pressed={!fixed} onClick={() => f.set({ fixed: "" })}>To fix ({num(data.open)})</button>
+          <button aria-pressed={fixed} onClick={() => f.set({ fixed: "true" })}>Fixed ({num(data.fixed)})</button>
+        </div>
+        <select aria-label="Agent" value={f.get("agent")} onChange={(e) => f.set({ agent: e.target.value })}>
+          <option value="">All agents</option>{data.agents.map((a) => <option key={a.key} value={a.key}>{a.label}</option>)}
+        </select>
+        <SearchBox label="Search lines or account" value={f.get("q")} onSearch={(q) => f.set({ q })} />
+      </div>
+      {!data.rows.length ? (
+        filtered ? <Empty title="No lines match"><p>Try another word or agent.</p><button onClick={() => f.set({ agent: "", q: "" })}>Clear filters</button></Empty>
+          : fixed ? <Empty title="Nothing marked as fixed yet" />
+          : <Empty title="No odd lines"><p>Lines from new calls show up here about a minute after the call ends.</p></Empty>
+      ) : (
+        <table className={stale ? "stale" : ""}><thead><tr><th>The agent said</th><th>Sounds better</th><th>Agent</th><th>Call</th><th><span className="sr">Mark</span></th></tr></thead>
+          <tbody>{data.rows.map((l) => <tr key={l.id}>
+            <td data-label="The agent said" className="strong" lang="hi">{l.said}</td><td data-label="Sounds better" lang="hi">{l.better}</td>
+            <td data-label="Agent">{l.agent || "–"}</td>
+            <td data-label="Call"><Link to={`/accounts/${l.account_id}`}>{l.account}</Link><small>{when(l.at)}</small></td>
+            <td><button disabled={busy} onClick={() => mark(l.id)}>{fixed ? "Move back" : "Mark as fixed"}</button></td></tr>)}</tbody></table>
+      )}
+      <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />
+    </>
+  );
+}
+
 type RechargeData = { accounts: { id: number; name: string; balance: number }[]; rows: Change[]; page: Page };
 const WHAT: Record<string, string> = { topup: "Recharge", adjustment: "Correction", call: "Call", closed: "Account deleted" };
 const blank = () => ({ form_id: crypto.randomUUID(), credits: "", note: "" });
@@ -411,12 +462,13 @@ const blank = () => ({ form_id: crypto.randomUUID(), credits: "", note: "" });
 /** Add credits to any account, and see every change ever made to a wallet. */
 export function Recharge() {
   const f = useFilters();
-  const { data, error, reload, stale } = useLoad<RechargeData>(`/admin/recharge?${f.query}`, () => 30_000);
+  const { data, error, reload, stale } = useLoad<RechargeData>(`/admin/recharge?${f.query}`, (d) => (d.rows.some((c) => c.mail === "sending") ? 2_000 : 30_000));
   const [account, setAccount] = useState(f.get("account"));
   const [form, setForm] = useState(blank);
   const [said, setSaid] = useState("");
   const { check } = useContext(FundsContext);
   const { busy, error: failed, setError, run } = useAction();
+  const { busy: mailing, error: mailError, run: runMail } = useAction();
   if (!data) return <Loading error={error} retry={reload} />;
   const chosen = data.accounts.find((a) => String(a.id) === account);
   const set = (part: Partial<typeof form>) => { setSaid(""); setForm({ ...form, ...part }); };
@@ -424,9 +476,10 @@ export function Recharge() {
     setSaid("");
     if (action === "remove" && !form.note.trim()) return setError("Write a note saying why you're taking credits back.");
     void run(async () => {
-      const { balance } = await api<{ balance: number }>(`/admin/accounts/${chosen!.id}/wallet`, "POST", { ...form, action, credits: Number(form.credits) });
+      const { balance, mail } = await api<{ balance: number; mail: Mail | "off" }>(`/admin/accounts/${chosen!.id}/wallet`, "POST", { ...form, action, credits: Number(form.credits) });
       setForm(blank());
-      const done = `${chosen!.name} now has ${plural(balance, "credit")}.`;
+      const told = mail === "off" ? " They weren't emailed, because email isn't set up on the server." : mail ? " We're emailing them the amount and new balance." : "";
+      const done = `${chosen!.name} now has ${plural(balance, "credit")}.${told}`;
       setSaid(done);
       // The credits are saved either way. Calls also need money at Plivo.
       if (action === "add") void check().then((found) => {
@@ -436,6 +489,7 @@ export function Recharge() {
       if (f.p > 1) f.set({ p: "" }); else await reload(); // the new line is on the first page
     });
   };
+  const sendAgain = (entry: number) => runMail(async () => { await api(`/admin/recharge/${entry}/email`, "POST"); await reload(); });
   const ready = !busy && !!chosen && Number(form.credits) > 0;
   return (
     <>
@@ -451,7 +505,7 @@ export function Recharge() {
         <Notice bad>{failed}</Notice><Notice>{said}</Notice>
       </form>
       <FundsLine />
-      <section className="card"><div className="head"><h2>Every change</h2></div>
+      <section className="card"><div className="head"><h2>Every change</h2></div><Notice bad>{mailError}</Notice>
         <div className="filters pad">
           <select aria-label="Kind of change" value={f.get("what")} onChange={(e) => f.set({ what: e.target.value })}>
             <option value="">All changes</option><option value="topup">Recharges</option><option value="call">Calls</option><option value="adjustment">Corrections</option><option value="closed">Deleted accounts</option>
@@ -463,7 +517,9 @@ export function Recharge() {
             <tbody>{data.rows.map((c) => <tr key={c.id}>
               <td data-label="Date">{when(c.at)}</td><td data-label="Account" className="strong">{c.account}</td>
               <td data-label="What">{WHAT[c.kind] ?? c.kind}{(c.action === "UPDATE" || c.action === "DELETE") && <small>{c.action === "DELETE" ? "Entry deleted" : "Entry edited"}</small>}</td>
-              <td data-label="Details">{c.kind === "closed" ? "–" : c.note || "–"}</td>
+              <td data-label="Details">{c.kind === "closed" ? "–" : c.note || "–"}
+                {c.mail === "sent" && <small>Email sent</small>}{c.mail === "sending" && <small>Sending email…</small>}
+                {c.mail === "failed" && <small className="low">Email not sent. <button className="link" disabled={mailing} onClick={() => sendAgain(c.entry)}>Send again</button></small>}</td>
               <td data-label="By">{c.by === "call agent" ? "Automatic" : c.by || "–"}{c.source !== "dashboard" && <small>{c.source === "before the audit" ? "" : `Through ${c.source || "the database"}`}</small>}</td>
               <td data-label="Credits" className="n strong">{c.credits > 0 ? "+" : c.credits < 0 ? "−" : ""}{num(Math.abs(c.credits))}</td>
               <td data-label="Balance after" className="n">{num(c.after)}</td></tr>)}</tbody></table>

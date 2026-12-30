@@ -1,8 +1,9 @@
-"""Emails with a link to choose a password. Off until SMTP_USER and SMTP_PASS are set."""
+"""Emails about logins and recharges. Off until SMTP_USER and SMTP_PASS are set."""
 
 import html
 import logging
 import os
+import re
 import smtplib
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
@@ -37,14 +38,60 @@ PAGE = """<!doctype html>
 <tr><td style="padding:0 4px 20px;font-size:15px;font-weight:600;color:#3a2416">{bars}&nbsp;{name}</td></tr>
 <tr><td style="padding:36px 32px;background:#ffffff;border:1px solid #efe6d6;border-radius:16px">
 <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;font-weight:600;color:#26150b">{title}</h1>
-<p style="margin:0 0 28px;font-size:15px;line-height:1.6;color:#5f4c3e">{why}</p>
+<p style="margin:0 0 28px;font-size:15px;line-height:1.6;color:#5f4c3e">{why}</p>{facts}
 <table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="border-radius:10px;background:#b04a08">
 <a href="{link}" style="display:inline-block;padding:13px 24px;font-size:15px;font-weight:600;color:#ffffff;
 text-decoration:none;border-radius:10px">{action}</a></td></tr></table>
-<p style="margin:28px 0 0;font-size:13px;line-height:1.6;color:#7d6a5b">{expires} Your login email is {to}.</p>
+<p style="margin:28px 0 0;font-size:13px;line-height:1.6;color:#7d6a5b">{small}</p>
 </td></tr>
 <tr><td style="padding:20px 4px 0;font-size:13px;line-height:1.6;color:#7d6a5b">{ending}</td></tr>
 </table></td></tr></table></body></html>"""
+
+
+FACT = """<tr><td style="padding:10px 0;font-size:14px;color:#7d6a5b;border-top:1px solid #efe6d6">{label}</td>
+<td align="right" style="padding:10px 0 10px 16px;font-size:15px;font-weight:600;color:#26150b;
+border-top:1px solid #efe6d6">{value}</td></tr>"""
+
+
+def number(value: float) -> str:
+    """100000 -> 1,00,000 and 97.5 -> 97.50"""
+    whole, _, part = f"{value:.2f}".partition(".")
+    return re.sub(r"(?<=\d)(?=(?:\d\d)+\d$)", ",", whole) + ("" if part == "00" else f".{part}")
+
+
+def write(to: str, subject: str, title: str, why: str, action: str, link: str, small: str, ending: str,
+          facts: tuple[tuple[str, str], ...] = ()) -> EmailMessage:  # fmt: skip
+    message = EmailMessage()
+    message["Subject"], message["To"] = subject, to
+    message["From"] = formataddr((FROM_NAME, USER))
+    # Spam filters expect these on every email
+    message["Date"] = formatdate()
+    message["Message-ID"] = make_msgid(domain=USER.partition("@")[2] or "localhost")
+    message["Auto-Submitted"] = "auto-generated"
+    listed = "".join(f"{label}: {value}\n" for label, value in facts) + ("\n" if facts else "")
+    message.set_content(f"{title}\n\n{why}\n\n{listed}{action}:\n{link}\n\n{small}\n\n{ending}\n")
+    words = {"subject": subject, "title": title, "why": why, "action": action, "link": link, "small": small,
+             "ending": ending, "name": FROM_NAME}  # fmt: skip
+    rows = "".join(FACT.format(label=html.escape(label), value=html.escape(value)) for label, value in facts)
+    table = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 28px">'
+    page = PAGE.format(
+        font=FONT, bars=BARS, facts=f"{table}{rows}</table>" if rows else "",
+        **{key: html.escape(text) for key, text in words.items()},
+    )  # fmt: skip
+    message.add_alternative(page, subtype="html")
+    return message
+
+
+def recharge_email(to: str, account: str, added: float, left: float, day: str, note: str) -> EmailMessage:
+    facts = [("Account", account), ("Added", f"{number(added)} credits (₹{number(added)})"),
+             ("New balance", f"{number(left)} credits (₹{number(left)})"), ("Date", day)]  # fmt: skip
+    if note:
+        facts.append(("Note", note))
+    return write(
+        to, f"{number(added)} credits added to your {FROM_NAME} account", f"{number(added)} credits added",
+        "Your wallet has been recharged.", "See your wallet", f"{SITE_URL}#/wallet", "1 credit = ₹1.",
+        "You get this email whenever credits are added to your account.", tuple(facts),
+    )  # fmt: skip
 
 
 def password_email(to: str, token: str, new: bool) -> EmailMessage:
@@ -58,19 +105,7 @@ def password_email(to: str, token: str, new: bool) -> EmailMessage:
         why = "We received a request to change the password for your account."
         expires = "This link works for 1 hour."
         ending = "Didn't ask for this? You can ignore this email. Your password stays the same."
-    message = EmailMessage()
-    message["Subject"], message["To"] = subject, to
-    message["From"] = formataddr((FROM_NAME, USER))
-    # Spam filters expect these on every email
-    message["Date"] = formatdate()
-    message["Message-ID"] = make_msgid(domain=USER.partition("@")[2] or "localhost")
-    message["Auto-Submitted"] = "auto-generated"
-    message.set_content(f"{title}\n\n{why}\n\n{action}:\n{link}\n\n{expires} Your login email is {to}.\n\n{ending}\n")
-    words = {"subject": subject, "title": title, "why": why, "action": action, "link": link, "to": to,
-             "expires": expires, "ending": ending, "name": FROM_NAME}  # fmt: skip
-    page = PAGE.format(font=FONT, bars=BARS, **{key: html.escape(text) for key, text in words.items()})
-    message.add_alternative(page, subtype="html")
-    return message
+    return write(to, subject, title, why, action, link, f"{expires} Your login email is {to}.", ending)
 
 
 def send(message: EmailMessage) -> bool:

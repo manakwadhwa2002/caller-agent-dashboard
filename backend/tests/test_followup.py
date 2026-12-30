@@ -343,6 +343,55 @@ def test_a_crash_while_sending_counts_as_failed(admin, outbox, monkeypatch):
     assert admin.get("/api/admin/accounts/1").json()["mail"]["state"] == "failed"
 
 
+def topup(admin, credits=500, form="form-0001", **more):
+    body = {"form_id": form, "action": "add", "credits": credits, "note": ""} | more
+    return admin.post("/api/admin/accounts/1/wallet", json=body).json()
+
+
+def test_recharge_email(admin, account, credit, outbox):
+    credit(100_000)
+    assert topup(admin, note="GPay <b>1</b>") == {"balance": 100_500, "mail": "sending"}
+    assert topup(admin)["mail"] == "sent" and len(outbox) == 1  # the same form again sends nothing
+    message = outbox[0]
+    plain, page = (message.get_body((kind,)).get_content() for kind in ("plain", "html"))
+    assert message["To"] == "a@x.test" and "500 credits added" in message["Subject"]
+    for text in (plain, page):
+        assert "500 credits (₹500)" in text and "1,00,500 credits (₹1,00,500)" in text and "Account A" in text
+    assert "GPay &lt;b&gt;1" in page and "{" not in page and "GPay <b>1</b>" in plain
+    row = admin.get("/api/admin/recharge").json()["rows"][0]
+    assert row["mail"] == "sent" and admin.post(f"/api/admin/recharge/{row['entry']}/email").status_code == 409
+
+    # Credits taken back are not a recharge
+    assert topup(admin, 5, "form-0002", action="remove", note="Mistake")["mail"] == "" and len(outbox) == 1
+    # The emails go with the account
+    assert admin.request("DELETE", "/api/admin/accounts/1", json={"name": "Account A"}).status_code == 200
+
+
+def test_a_failed_recharge_email_can_be_sent_again(admin, account, outbox, monkeypatch):
+    monkeypatch.setattr(mailer, "send", lambda message: False)
+    assert topup(admin)["balance"] == 500  # the credits are there either way
+    topup(admin, 7, "form-0002")
+    row = admin.get("/api/admin/recharge").json()["rows"][1]
+    assert row["mail"] == "failed" and row["credits"] == 500
+    sent = []
+    monkeypatch.setattr(mailer, "send", lambda message: sent.append(message) or True)
+    link = f"/api/admin/recharge/{row['entry']}/email"
+    assert account.post(link).status_code == 404
+    assert admin.post(link).status_code == 200
+    assert "New balance: 500 credits" in sent[0].get_body(("plain",)).get_content()  # not 507
+    assert admin.get("/api/admin/recharge").json()["rows"][1]["mail"] == "sent"
+    assert admin.post("/api/admin/recharge/999/email").status_code == 404
+
+
+def test_recharging_works_without_email(admin, account):
+    assert topup(admin) == {"balance": 500, "mail": "off"}
+
+
+def test_numbers_in_emails():
+    given = (5, 999, 1000, 99999, 100000, 12345678, 97.5)
+    assert [mailer.number(n) for n in given] == ["5", "999", "1,000", "99,999", "1,00,000", "1,23,45,678", "97.50"]
+
+
 def test_password_link_needs_email_set_up(admin):
     assert admin.post("/api/admin/accounts/1/password-link").status_code == 503
     assert Client(main.app).post("/api/password/forgot", json={"email": "a@x.test"}).status_code == 503

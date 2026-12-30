@@ -113,6 +113,15 @@ class Entry(Base):
     request_id: Mapped[str] = mapped_column(String(140), unique=True)
 
 
+class RechargeEmail(Base):
+    """The email that tells an account about one recharge: sending, sent or failed."""
+
+    __tablename__ = "recharge_emails"
+    entry_id: Mapped[int] = mapped_column(ForeignKey("app.wallet_entries.id", ondelete="CASCADE"), primary_key=True)
+    state: Mapped[str] = mapped_column(String(10))
+    at: Mapped[datetime]
+
+
 class WalletAudit(Base):
     """Every change to wallet_entries, whoever made it. Postgres writes these itself, see AUDIT."""
 
@@ -266,6 +275,18 @@ class Lead(Base):
     note: Mapped[str] = mapped_column(String(1000), default="")
     # What goes in this school's growth plan: school, admissions and fee
     plan: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class OddLine(Base):
+    """Something an agent said that sounded unnatural, found by the after-call summary."""
+
+    __tablename__ = "odd_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("app.leads.id", ondelete="CASCADE"), index=True)
+    lead: Mapped[Lead] = relationship()
+    said: Mapped[str] = mapped_column(String(500))
+    better: Mapped[str] = mapped_column(String(500))
+    fixed: Mapped[bool] = mapped_column(default=False, index=True)
 
 
 class Message(Base):
