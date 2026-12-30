@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { download, useAction, useLoad, type Entry, type Lead, type Page, type FollowUpInfo, type Status, useKind } from "./api";
+import { download, useAction, useLoad, type Entry, type Lead, type Page, type FollowUpInfo, type Kind, type Status, useKind } from "./api";
 import { CONCERN, Empty, Heat, INTENT, length, Loading, Notice, num, Pager, plural, STATUS, WalletRows, when, Score } from "./ui";
 import { FollowUp } from "./FollowUp";
 import { LeadPanel } from "./LeadPanel";
@@ -83,12 +83,16 @@ export function Dashboard() {
   );
 }
 
-export function Leads() {
-  const kind = useKind();
-  const { id } = useParams();
+/** An account's own leads. An admin sees the same list and lead for any account, but can't change them. */
+export function Leads({ admin = false }: { admin?: boolean }) {
+  const mine = useKind();
+  const { id, account } = useParams();
+  const base = admin ? `/accounts/${account}/leads` : "/leads";
+  const from = admin ? `/admin${base}` : base;
   const navigate = useNavigate();
   const f = useFilters();
-  const { data, error, reload, stale } = useLoad<{ rows: Lead[]; page: Page; follow_up: FollowUpInfo }>(`/leads?${f.query}`);
+  const { data, error, reload, stale } = useLoad<{ rows: Lead[]; page: Page; follow_up?: FollowUpInfo; account?: string; kind?: Kind }>(`${from}?${f.query}`);
+  const kind = data?.kind ?? mine;
   const { busy, error: failed, run } = useAction();
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [said, setSaid] = useState("");
@@ -104,8 +108,9 @@ export function Leads() {
   const filtered = !!filters.toString();
   return (
     <>
+      {admin && <p className="crumb"><Link to="/">Accounts</Link> / <Link to={`/accounts/${account}`}>{data?.account ?? "Account"}</Link></p>}
       <div className="title"><h1>Leads</h1>
-        <button className="primary" disabled={busy || !data?.rows.length} onClick={() => run(() => download(`/leads/download?${filters}`, `leads-${new Date().toLocaleDateString("en-CA")}.xlsx`))}>{busy ? "Preparing…" : "Download Excel"}</button>
+        {!admin && <button className="primary" disabled={busy || !data?.rows.length} onClick={() => run(() => download(`/leads/download?${filters}`, `leads-${new Date().toLocaleDateString("en-CA")}.xlsx`))}>{busy ? "Preparing…" : "Download Excel"}</button>}
       </div>
       <Notice bad>{failed}</Notice><Notice>{said}</Notice>
       <div className="filters">
@@ -122,18 +127,18 @@ export function Leads() {
         <Empty title={filtered ? "No leads match" : "No leads yet"}><p>{filtered ? "Try another status or period." : "Each finished call becomes a lead here."}</p></Empty>
       ) : (
         <>
-        {chosen.length < data.rows.length && <button className="phone-only" onClick={() => setPicked(new Set(data.rows.map((l) => l.id)))}>Select all on this page</button>}
-        {chosen.length > 0 && <div className="callbar picked"><p><b>{plural(chosen.length, "lead")} selected</b></p>
+        {!admin && chosen.length < data.rows.length && <button className="phone-only" onClick={() => setPicked(new Set(data.rows.map((l) => l.id)))}>Select all on this page</button>}
+        {chosen.length > 0 && data.follow_up && <div className="callbar picked"><p><b>{plural(chosen.length, "lead")} selected</b></p>
           <FollowUp leads={chosen} info={data.follow_up} onDone={async (text) => { setSaid(text); setPicked(new Set()); await reload(); }} /></div>}
         <table className={stale ? "stale" : ""}>
-          <thead><tr><th className="tick"><input type="checkbox" aria-label="Select every lead on this page" checked={chosen.length === data.rows.length} onChange={(e) => setPicked(new Set(e.target.checked ? data.rows.map((l) => l.id) : []))} /></th><th>Score</th><th>Status</th><th>{kind.name_label}</th><th>What they want</th><th>What they said</th><th>Called</th><th className="n">Length</th></tr></thead>
+          <thead><tr>{!admin && <th className="tick"><input type="checkbox" aria-label="Select every lead on this page" checked={chosen.length === data.rows.length} onChange={(e) => setPicked(new Set(e.target.checked ? data.rows.map((l) => l.id) : []))} /></th>}<th>Score</th><th>Status</th><th>{kind.name_label}</th><th>What they want</th><th>What they said</th><th>Called</th><th className="n">Length</th></tr></thead>
           <tbody>
             {data.rows.map((l) => (
               <tr key={l.id}>
-                <td className="tick"><input type="checkbox" aria-label={`Select ${l.name || l.phone || "unknown caller"}`} checked={picked.has(l.id)} onChange={(e) => toggle(l.id, e.target.checked)} /></td>
+                {!admin && <td className="tick"><input type="checkbox" aria-label={`Select ${l.name || l.phone || "unknown caller"}`} checked={picked.has(l.id)} onChange={(e) => toggle(l.id, e.target.checked)} /></td>}
                 <td data-label="Score"><Score small score={l.score} status={l.status} /></td>
                 <td data-label="Status"><Heat status={l.status} />{l.followed_up && <small className="done">Followed up</small>}{l.messaged && <small className="done">WhatsApp sent</small>}</td>
-                <td data-label={kind.name_label}><Link className="strong stretch" to={`/leads/${l.id}?${f.query}`}>{l.name || l.phone || "Unknown caller"}</Link>{kind.fields[0] && l.details[kind.fields[0].key] && <small>{l.details[kind.fields[0].key]}</small>}</td>
+                <td data-label={kind.name_label}><Link className="strong stretch" to={`${base}/${l.id}?${f.query}`}>{l.name || l.phone || "Unknown caller"}</Link>{kind.fields[0] && l.details[kind.fields[0].key] && <small>{l.details[kind.fields[0].key]}</small>}</td>
                 <td data-label="What they want">{INTENT[l.intent] ?? "Not clear"}<small>{CONCERN[l.concern]}</small></td>
                 <td data-label="What they said" className="wide">{l.summary || "–"}</td>
                 <td data-label="Called">{when(l.ended_at)}</td>
@@ -145,7 +150,7 @@ export function Leads() {
         </>
       )}
       {data && <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />}
-      {id && <LeadPanel key={id} id={id} info={data?.follow_up} onClose={() => navigate(`/leads?${f.query}`)} onChanged={reload} />}
+      {id && <LeadPanel key={id} path={`${from}/${id}`} readOnly={admin} info={data?.follow_up} onClose={() => navigate(`${base}?${f.query}`)} onChanged={reload} />}
     </>
   );
 }

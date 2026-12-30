@@ -7,20 +7,20 @@ import { CONCERN, Heat, INTENT, length, Loading, Notice, plural, Score, STATUS, 
 const SENT: Record<string, string> = { sent: "sent", failed: "not sent", unclear: "may have been sent", sending: "being sent" };
 
 /** One lead, sliding in over the list. */
-export function LeadPanel({ id, info, onClose, onChanged }: { id: string; info?: FollowUpInfo; onClose: () => void; onChanged: () => void }) {
-  const { data, error, reload } = useLoad<FullLead>(`/leads/${id}`);
+export function LeadPanel({ path, readOnly, info, onClose, onChanged }: { path: string; readOnly: boolean; info?: FollowUpInfo; onClose: () => void; onChanged: () => void }) {
+  const { data, error, reload } = useLoad<FullLead>(path);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const close = () => dialog.current?.close();
   return (
     <dialog ref={dialog} className="drawer" aria-label="Lead" onClose={onClose} onClick={(e) => e.target === e.currentTarget && close()}>
-      <div className="drawer-in">{data ? <Lead key={data.id} first={data} info={info} close={close} onChanged={onChanged} />
+      <div className="drawer-in">{data ? <Lead key={data.id} first={data} readOnly={readOnly} info={info} close={close} onChanged={onChanged} />
         : <><div className="row end"><button className="icon" aria-label="Close" onClick={close}>✕</button></div><Loading error={error} retry={reload} /></>}</div>
     </dialog>
   );
 }
 
-function Lead({ first, info, close, onChanged }: { first: FullLead; info?: FollowUpInfo; close: () => void; onChanged: () => void }) {
+function Lead({ first, readOnly, info, close, onChanged }: { first: FullLead; readOnly: boolean; info?: FollowUpInfo; close: () => void; onChanged: () => void }) {
   const [lead, setLead] = useState(first);
   const { kind } = lead; // the agent that took this call
   const [form, setForm] = useState({ status: lead.status, note: lead.note, followed_up: lead.followed_up, intent: lead.intent, concern: lead.concern });
@@ -55,7 +55,8 @@ function Lead({ first, info, close, onChanged }: { first: FullLead; info?: Follo
     ["Main concern", lead.concern && lead.concern !== "other" && CONCERN[lead.concern]],
     ["WhatsApp", lead.whatsapp && `Agreed: ${lead.whatsapp}`],
     ["Contact note", lead.contact_notes],
-  ] as [string, string | undefined][]).filter(([, value]) => value);
+    ["Growth plan for", readOnly && lead.plan?.school],
+  ] as [string, string | false | undefined][]).filter(([, value]) => value);
   const lines = lead.transcript.filter((l) => l.text.toLowerCase().includes(filter.trim().toLowerCase()));
   const changed = form.status !== lead.status || form.note.trim() !== lead.note || form.followed_up !== lead.followed_up;
 
@@ -69,10 +70,10 @@ function Lead({ first, info, close, onChanged }: { first: FullLead; info?: Follo
         </div>
         <div className="lead-do">
           <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
-          {lead.can_whatsapp
+          {readOnly ? null : lead.can_whatsapp
             ? <a className="button wa" target="_blank" rel="noreferrer" title="Opens your own WhatsApp" href={`https://wa.me/${lead.whatsapp.replace(/\D/g, "")}`}>WhatsApp ↗</a>
             : <button disabled title={lead.do_not_contact ? "They asked not to be contacted" : "No WhatsApp number they agreed to"}>WhatsApp</button>}
-          <button disabled={busy} onClick={rescore}>Re-score</button>
+          {!readOnly && <button disabled={busy} onClick={rescore}>Re-score</button>}
           <button className="icon" aria-label="Close" onClick={close}>✕</button>
         </div>
       </header>
@@ -92,7 +93,7 @@ function Lead({ first, info, close, onChanged }: { first: FullLead; info?: Follo
           {info && <FollowUp leads={[lead]} info={info} onDone={async (text) => { setSaid(text); setLead(await api<FullLead>(`/leads/${lead.id}`)); onChanged(); }} />}
         </section>
       </div>
-      {kind.makes_plan && <GrowthPlan lead={lead} canSend={!!info?.plans} onChanged={(next) => { setLead(next); onChanged(); }} />}
+      {kind.makes_plan && !readOnly && <GrowthPlan lead={lead} canSend={!!info?.plans} onChanged={(next) => { setLead(next); onChanged(); }} />}
       {lead.messages.length > 0 && <ul className="sent">{lead.messages.map((m) => <li key={m.id}><b>{m.kind === "plan" ? "Growth plan" : "WhatsApp message"} {SENT[m.status] ?? m.status}</b><time>{when(m.at)}</time>{m.detail && <small>{m.detail}</small>}</li>)}</ul>}
 
       <div className="lead-head"><h3>Details from the call</h3><span>{plural(fields.length, "detail")} captured</span></div>
@@ -106,6 +107,10 @@ function Lead({ first, info, close, onChanged }: { first: FullLead; info?: Follo
         {!lines.length && <li className="none">Nothing matches “{filter}”.</li>}
       </ol>
 
+      {readOnly ? <>
+        <div className="lead-head"><h3>Their follow-up</h3><span>Only the account can change this</span></div>
+        <dl className="facts"><div><dt>Status</dt><dd>{STATUS[lead.status]}</dd></div><div><dt>Followed up</dt><dd>{lead.followed_up ? "Yes" : "Not yet"}</dd></div><div><dt>Their note</dt><dd>{lead.note || "–"}</dd></div></dl>
+      </> : <>
       <div className="lead-head"><h3>Your follow-up</h3></div>
       <form className="follow" onSubmit={save}>
         <label>What they want<select value={form.intent} onChange={(e) => setForm({ ...form, intent: e.target.value })}>{Object.entries(INTENT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
@@ -115,7 +120,7 @@ function Lead({ first, info, close, onChanged }: { first: FullLead; info?: Follo
         <label className="check"><input type="checkbox" checked={form.followed_up} onChange={(e) => setForm({ ...form, followed_up: e.target.checked })} />Followed up</label>
         <label className="full">Your note<textarea rows={3} maxLength={1000} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></label>
         <div className="full"><button className="primary" disabled={busy || !changed}>{busy ? "Saving…" : changed ? "Save" : "Saved"}</button></div>
-      </form>
+      </form></>}
     </>
   );
 }

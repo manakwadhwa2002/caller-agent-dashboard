@@ -628,3 +628,17 @@ def test_each_account_has_its_own_rate(admin, account):
         db.rollback()
     admin.patch(path, json={"phone_rate": None})
     assert admin.get(path).json()["rates"]["phone"] is None and admin.get(path).json()["rates"]["browser"] == 2
+
+
+def test_admin_sees_an_accounts_leads(admin, account, agent, add):
+    agent.post("/api/agent/calls", json=CALL)
+    path = "/api/admin/accounts/1/leads"
+    mine, seen = account.get("/api/leads").json(), admin.get(path).json()
+    assert seen["rows"] == mine["rows"] and len(seen["rows"]) == 1 and seen["kind"]["name_label"]
+    lead = seen["rows"][0]
+    assert admin.get(f"{path}/{lead['id']}").json() == account.get(f"/api/leads/{lead['id']}").json()
+    others = [s for s in ("hot", "warm", "cold") if s != lead["status"]]
+    assert [len(admin.get(f"{path}?status={s}").json()["rows"]) for s in (lead["status"], *others)] == [1, 0, 0]
+    assert admin.get(f"/api/admin/accounts/2/leads/{lead['id']}").status_code == 404  # another account's
+    assert admin.get("/api/admin/accounts/99/leads").status_code == 404
+    assert account.get(path).status_code == 404 and account.get(f"{path}/{lead['id']}").status_code == 404

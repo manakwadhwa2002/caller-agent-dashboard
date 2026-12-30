@@ -495,13 +495,16 @@ Days = Annotated[int, Query(ge=0, le=3650)]
 PageNumber = Annotated[int, Query(ge=1, le=10_000)]
 
 
-@account.get("/leads")
-def list_leads(db: DB, user: AccountUser, status: Search = "", q: Search = "", days: Days = 0, p: PageNumber = 1):
-    rows, page = paged(db, lead_query(user.account_id, status, q, days), p)
+def lead_page(db: Session, account_id: int, status: str, q: str, days: int, p: int) -> dict:
+    rows, page = paged(db, lead_query(account_id, status, q, days), p)
     messaged = select(Message.lead_id).where(Message.lead_id.in_([lead.id for lead in rows]), Message.status == "sent")
     messaged = set(db.scalars(messaged))
-    return {
-        "rows": [lead_json(lead) | {"messaged": lead.id in messaged} for lead in rows], "page": page,
+    return {"rows": [lead_json(lead) | {"messaged": lead.id in messaged} for lead in rows], "page": page}
+
+
+@account.get("/leads")
+def list_leads(db: DB, user: AccountUser, status: Search = "", q: Search = "", days: Days = 0, p: PageNumber = 1):
+    return lead_page(db, user.account_id, status, q, days, p) | {
         "follow_up": {
             "calling": calling_json(db, user.account), "balance": credits(balance(db, user.account_id)),
             "whatsapp": whatsapp.ready("details"), "plans": whatsapp.ready("plan"),
@@ -1320,6 +1323,25 @@ def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
             for j in db.scalars(jobs.order_by(Job.id.desc()).limit(10))
         ],
     }  # fmt: skip
+
+
+@admin.get("/accounts/{account_id}/leads")
+def account_leads(
+    db: DB, user: AdminUser, account_id: int, status: Search = "", q: Search = "", days: Days = 0, p: PageNumber = 1
+):
+    """An account's leads, as it sees them. An admin can look but not change them."""
+    row = find_account(db, account_id)
+    return lead_page(db, row.id, status, q, days, p) | {
+        "account": row.name, "kind": kind_words(account_kind(db, row)),
+    }  # fmt: skip
+
+
+@admin.get("/accounts/{account_id}/leads/{lead_id}")
+def account_lead(db: DB, user: AdminUser, account_id: int, lead_id: int):
+    lead = db.get(Lead, lead_id)
+    if not lead or lead.account_id != account_id:
+        raise HTTPException(404, "Not found.")
+    return lead_json(lead, db)
 
 
 class WalletChange(BaseModel):

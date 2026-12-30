@@ -167,6 +167,8 @@ function App() {
           <Route path="/talk" element={<Talk admin />} />
           <Route path="/accounts/new" element={<NewAccount />} />
           <Route path="/accounts/:id" element={<AccountPage />} />
+          <Route path="/accounts/:account/leads" element={<Leads admin />} />
+          <Route path="/accounts/:account/leads/:id" element={<Leads admin />} />
           <Route path="*" element={lost} />
         </> : <>
           <Route path="/" element={<Dashboard />} />

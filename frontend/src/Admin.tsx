@@ -233,6 +233,7 @@ export function AccountPage() {
   if (login) return <NewLogin login={login} />;
   if (!s) return <Loading error={error} retry={reload} />;
   const words = TYPES.find((t) => t.label === s.type) ?? TYPES[2];
+  const calls = Object.values(s.counts).reduce((sum, n) => sum + n, 0);
   const from = s.numbers.some((n) => n.id === number) ? number : s.numbers[0]?.id ?? 0;
 
   const change = (part: { active?: boolean; can_call?: boolean }) => run(async () => {
@@ -261,6 +262,18 @@ export function AccountPage() {
       <p className="crumb"><Link to="/">Accounts</Link></p>
       <div className="title"><h1>{s.name}</h1><Link className="button primary" to={`/recharge?account=${s.id}`}>Recharge</Link></div>
       <div className="card mint balance"><span>Credits in the wallet</span><b>{num(s.balance)}</b><small>{num(s.used)} used on calls this month. 1 credit is ₹1, and a phone minute uses {num(s.calling.rate)}.</small></div>
+      <section className="card">
+        <div className="head"><h2>Leads</h2>{calls > 0 && <Link to={`/accounts/${s.id}/leads`}>See all {num(calls)}</Link>}</div>
+        {!calls ? <p className="dim pad">No calls yet. Each finished call becomes a lead here.</p> : <ul className="counts">
+          {(["hot", "warm", "cold", "needs_review"] as Status[]).map((status) => (
+            <li key={status}><Link to={`/accounts/${s.id}/leads?status=${status}`}>
+              <Heat status={status} />
+              <svg className="meter" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="4" className="track" /><rect width={(100 * s.counts[status]) / calls} height="4" className={`bar ${status}`} /></svg>
+              <b>{num(s.counts[status])}</b>
+            </Link></li>
+          ))}
+        </ul>}
+      </section>
       {!ask && <Notice bad>{failed}</Notice>}
       <Notice>{said}</Notice>
       <LoginEmail here id={s.id} email={s.email} mail={s.mail} resent={reload} />
@@ -274,7 +287,7 @@ export function AccountPage() {
             <div><dt>{words.contact}</dt><dd>{s.contact_name || "–"}</dd></div>
             <div><dt>{words.phone}</dt><dd>{s.phone || "–"}</dd></div>
             <div><dt>Since</dt><dd>{day(s.since)}</dd></div>
-            <div><dt>Leads</dt><dd className="row"><Heat status="hot" />{num(s.counts.hot)} <Heat status="warm" />{num(s.counts.warm)} <Heat status="cold" />{num(s.counts.cold)}</dd></div></dl>
+          </dl>
           <label className="check"><input type="checkbox" checked={s.can_call} disabled={busy || !s.active} onChange={(e) => change({ can_call: e.target.checked })} /><span>Can make calls<small>{`Switch on once their ${s.kind.people} have agreed to calls`}</small></span></label>
           <div className="row">
             <button onClick={() => setAsk("link")}>Email password link</button><button onClick={() => setAsk("password")}>Temporary password</button>
