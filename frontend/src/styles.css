@@ -337,3 +337,7 @@ button.danger { color: #a3260f; } button.danger:hover:not(:disabled) { backgroun
 button.link { min-height: 0; padding: 12px 2px; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; box-shadow: none; }
 @media (max-width: 429px) { .bar nav { gap: 0; } .bar nav a { font-size: 13.5px; padding: 0 2px; } }
 @media (max-width: 359px) { .bar nav a { font-size: 12px; padding: 0 1px; } }
+
+.rates { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; margin-top: 14px; }
+.rates label { flex: 1 1 170px; max-width: 260px; }
+@media (max-width: 480px) { .rates label { max-width: none; } .rates button { width: 100%; } }

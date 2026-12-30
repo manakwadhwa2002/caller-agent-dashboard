@@ -50,6 +50,7 @@ from .db import (
     make_engine,
     now,
     numbers_of,
+    rates,
 )
 from .kinds import AGENTS, FORMS, TYPES, Kind, agent_json, form_for, kind_words
 
@@ -416,7 +417,7 @@ def calling_json(db: Session, account_row: Account) -> dict:
     else:
         off = too_low(balance(db, account_row.id))
     return {
-        "on": not off, "off_because": off, "rate": credits(PHONE_RATE),
+        "on": not off, "off_because": off, "rate": credits(rates(account_row)[0]),
         "one_at_a_time": balance(db, account_row.id) < ONE_AT_A_TIME,
         "numbers": [number_json(number) for number in numbers],
         "open_now": call_settings.open_now(account_row.id),
@@ -789,7 +790,12 @@ def send_plan(db: DB, user: AccountUser, lead_id: int, form: SendPlan):
 def who_talks(db: DB, user: AccountUser):
     agents = [agent_json(agent) for agent in agents_of(db, user.account)]
     left = balance(db, user.account_id)
-    return {"balance": credits(left), "agents": agents, "blocked": too_low(left), "rate": credits(BROWSER_RATE)}
+    return {
+        "balance": credits(left),
+        "agents": agents,
+        "blocked": too_low(left),
+        "rate": credits(rates(user.account)[1]),
+    }
 
 
 class TalkForm(BaseModel):
@@ -1070,8 +1076,8 @@ def used_this_month(db: Session) -> dict[int, int]:
 @account.get("/wallet")
 def wallet(db: DB, user: AccountUser, p: PageNumber = 1):
     return entries(db, user.account_id, p) | {
-        "balance": credits(balance(db, user.account_id)), "rate": credits(PHONE_RATE),
-        "browser_rate": credits(BROWSER_RATE), "used": credits(used_this_month(db).get(user.account_id, 0)),
+        "balance": credits(balance(db, user.account_id)), "rate": credits(rates(user.account)[0]),
+        "browser_rate": credits(rates(user.account)[1]), "used": credits(used_this_month(db).get(user.account_id, 0)),
     }  # fmt: skip
 
 
@@ -1301,6 +1307,11 @@ def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
         "fresh": count(db, fresh_contacts(row.id)),
         "calling": calling_json(db, row) | {"server_on": call_settings.enabled},
         "used": credits(used_this_month(db).get(row.id, 0)),
+        "rates": {
+            "phone": credits(row.phone_rate) if row.phone_rate else None,
+            "browser": credits(row.browser_rate) if row.browser_rate else None,
+            "standard_phone": credits(PHONE_RATE), "standard_browser": credits(BROWSER_RATE),
+        },
         "entries": entries(db, row.id, p, admin=True),
         "jobs": [
             {"id": j.id, "name": j.contact.name if j.contact else "", "phone": j.phone,
@@ -1493,11 +1504,16 @@ def send_recharge_email(db: DB, user: AdminUser, entry_id: int):
     }
 
 
+Rate = Annotated[float | None, Field(ge=0.1, le=100, allow_inf_nan=False)]
+
+
 class AccountSettings(BaseModel):
     """Only what is sent is changed."""
 
     active: bool | None = None
     can_call: bool | None = None
+    phone_rate: Rate = None  # credits a minute. Sent empty, it goes back to the standard rate.
+    browser_rate: Rate = None
 
 
 @admin.patch("/accounts/{account_id}")
@@ -1507,6 +1523,10 @@ def change_account(db: DB, user: AdminUser, account_id: int, form: AccountSettin
         row.active = form.active
     if form.can_call is not None:
         row.can_call = form.can_call
+    for name in {"phone_rate", "browser_rate"} & form.model_fields_set:
+        rate = getattr(form, name)
+        setattr(row, name, None if rate is None else round(rate * CREDIT))
+        log.info("Account %s: %s set to %s by %s", row.id, name, rate, user.email)
     if not (row.active and row.can_call):
         calling.cancel_queued(db, row.id)
     db.commit()
@@ -1736,7 +1756,9 @@ def claim_talk(db: DB, form: TalkToken):
         db.commit()
         return {"call_id": talk.call_id, "agent": talk.agent, "account": None, "seconds": ADMIN_TALK_SECONDS}
     row = db.get(Account, talk.account_id)
-    seconds = min(MAX_TALK_SECONDS, balance(db, row.id) * 60 // BROWSER_RATE)
+    left = balance(db, row.id)
+    minutes = max(1, left // rates(row)[1]) if left > 0 else 0  # whole minutes, as they are charged
+    seconds = min(MAX_TALK_SECONDS, minutes * 60)
     db.commit()
     if not row.active or seconds <= 0:
         raise HTTPException(404, "This account can't make calls right now.")

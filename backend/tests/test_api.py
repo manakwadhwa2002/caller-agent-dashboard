@@ -7,6 +7,7 @@ from conftest import PASSWORD, Client
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from app import excel, kinds, main
 from app.db import Account, Contact, Entry, Job, LoginSession, PhoneNumber, User, now
@@ -258,8 +259,8 @@ def test_a_call_is_charged_once(account, agent, add, credit):
     add()
     assert agent.post("/api/agent/calls", json=CALL).json()["new"] is True
     assert agent.post("/api/agent/calls", json=CALL).json()["new"] is False
-    assert account.get("/api/dashboard").json()["balance"] == 97  # 61 seconds is 3 half minutes at ₹2 a minute
-    assert account.get("/api/leads/1").json()["credits"] == 3
+    assert account.get("/api/dashboard").json()["balance"] == 96  # 61 seconds is 2 minutes at ₹2
+    assert account.get("/api/leads/1").json()["credits"] == 4
 
 
 def ask(agent, ours="", phone="919800000001"):
@@ -448,9 +449,9 @@ def test_every_wallet_change_is_audited(db, account, admin, agent, credit):
     assert [(r["action"], r["kind"], r["credits"], r["after"], r["by"], r["source"]) for r in rows] == [
         ("INSERT", "topup", 50, 50, "admin@x.test", "dashboard"),
         ("INSERT", "adjustment", -10, 40, "admin@x.test", "dashboard"),
-        ("INSERT", "call", -3, 37, "call agent", "dashboard"),
-        ("UPDATE", "topup", 10, 47, "admin@x.test", "psql"),
-        ("DELETE", "call", 3, 50, "call agent", "psql"),
+        ("INSERT", "call", -4, 36, "call agent", "dashboard"),
+        ("UPDATE", "topup", 10, 46, "admin@x.test", "psql"),
+        ("DELETE", "call", 4, 50, "call agent", "psql"),
     ]
     assert account.get("/api/wallet").json()["balance"] == 50
     for change in ("DELETE FROM app.wallet_audit", "UPDATE app.wallet_audit SET change = 0"):
@@ -467,7 +468,7 @@ def test_the_same_call_ten_times_at_once(db, account, agent, credit):
     assert sum(reply.json()["new"] for reply in replies) == 1
     assert len({reply.json()["lead_id"] for reply in replies}) == 1
     wallet = account.get("/api/wallet").json()
-    assert wallet["balance"] == 97 and wallet["page"]["total"] == 2
+    assert wallet["balance"] == 96 and wallet["page"]["total"] == 2
 
 
 def test_a_call_charged_meanwhile_is_still_saved(db, account, agent, credit, monkeypatch):
@@ -487,7 +488,7 @@ def test_a_call_charged_meanwhile_is_still_saved(db, account, agent, credit, mon
     monkeypatch.setattr(main, "charge_call", slow)
     assert agent.post("/api/agent/calls", json=CALL).json()["new"]
     assert len(account.get("/api/leads").json()["rows"]) == 1 and account.get("/api/me").status_code == 200
-    assert account.get("/api/wallet").json()["balance"] == 97
+    assert account.get("/api/wallet").json()["balance"] == 96
 
 
 def test_odd_lines(admin, account, agent, credit):
@@ -574,7 +575,7 @@ def test_deleting_an_account(db, account, other, admin, agent, add, credit):
     page = admin.get("/api/admin/recharge").json()
     assert [a["name"] for a in page["accounts"]] == ["Account B"]
     last = page["rows"][0]  # one line for the whole account, and the earlier ones stay
-    assert (last["action"], last["credits"], last["after"], last["by"]) == ("CLOSED", -17, 0, "admin@x.test")
+    assert (last["action"], last["credits"], last["after"], last["by"]) == ("CLOSED", -16, 0, "admin@x.test")
     assert len(page["rows"]) == 3
     # Its number is free, nobody answers it, and B is untouched
     assert admin.get("/api/admin/accounts/2").json()["free"][0]["phone"] == "+918000000001"
@@ -597,3 +598,33 @@ def test_the_website_may_use_every_method(admin):
     for method in methods - {"HEAD", "OPTIONS"}:
         ask = {"Origin": "http://site.test", "Access-Control-Request-Method": method}
         assert admin.options("/api/me", headers=ask).status_code == 200, method
+
+
+def test_each_account_has_its_own_rate(admin, account):
+    row = account.get("/api/me").json()
+    with Session(main.engine) as db:
+        mine = db.scalar(select(User.account_id).where(User.email == row["email"]))
+    path = f"/api/admin/accounts/{mine}"
+    assert admin.get(path).json()["rates"] == {
+        "phone": None,
+        "browser": None,
+        "standard_phone": 2,
+        "standard_browser": 1.5,
+    }
+    for bad in (0, -1, 101, "abc"):
+        assert admin.patch(path, json={"phone_rate": bad}).status_code == 422
+    assert admin.patch(path, json={"phone_rate": 3.25, "browser_rate": 2}).status_code == 200
+    assert account.patch(path, json={"phone_rate": 1}).status_code == 404
+    admin.patch(path, json={"can_call": True})  # leaves the rates alone
+    wallet = account.get("/api/wallet").json()
+    assert (wallet["rate"], wallet["browser_rate"]) == (3.25, 2) and account.get("/api/talk").json()["rate"] == 2
+    with Session(main.engine) as db:
+        assert main.charge_call(db, mine, "rate-1", 121, "Call") == 975  # 2:01 is 3 minutes
+        assert main.charge_call(db, mine, "web-rate-1", 30, "Browser call") == 200
+        other = Account(name="Other")
+        db.add(other)
+        db.flush()
+        assert main.charge_call(db, other.id, "rate-2", 60, "Call") == 200
+        db.rollback()
+    admin.patch(path, json={"phone_rate": None})
+    assert admin.get(path).json()["rates"]["phone"] is None and admin.get(path).json()["rates"]["browser"] == 2

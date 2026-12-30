@@ -157,7 +157,7 @@ export function Wallet() {
   return (
     <>
       <div className="title"><h1>Wallet</h1></div>
-      <div className="card mint balance"><span>Credits left</span><b>{num(data.balance)}</b><small>1 credit is ₹1. Phone calls use {num(data.rate)} a minute and browser calls {num(data.browser_rate)}, counted in half minutes. {num(data.used)} used this month.</small></div>
+      <div className="card mint balance"><span>Credits left</span><b>{num(data.balance)}</b><small>1 credit is ₹1. Phone calls use {num(data.rate)} a minute and browser calls {num(data.browser_rate)}, and a started minute counts in full. {num(data.used)} used this month.</small></div>
       <section className="card"><div className="head"><h2>History</h2></div><WalletRows rows={data.rows} /></section>
       <Pager page={data.page} go={(p) => f.set({ p: String(p) })} />
     </>

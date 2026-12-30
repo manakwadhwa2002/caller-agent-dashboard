@@ -31,7 +31,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, rela
 load_dotenv()
 
 CREDIT = 100  # units
-# What a minute of talking takes from the wallet, charged for every started half minute
+# What a minute of talking takes from the wallet. Every started minute is charged in full
 PHONE_RATE = round(float(os.getenv("RUPEES_PER_MINUTE") or 2) * CREDIT)
 BROWSER_RATE = round(float(os.getenv("BROWSER_RUPEES_PER_MINUTE") or 1.5) * CREDIT)
 # With fewer credits than this, one call at a time, and then none
@@ -56,6 +56,9 @@ class Account(Base):
     phone: Mapped[str] = mapped_column(String(20), default="")
     active: Mapped[bool] = mapped_column(default=True)
     can_call: Mapped[bool] = mapped_column(default=False)  # an admin turns this on
+    # What a minute costs this account, in units, set by an admin. Empty means the standard rate.
+    phone_rate: Mapped[int | None]
+    browser_rate: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -338,6 +341,8 @@ def _upgrade(connection):
     """For databases made by an earlier version. Safe to run every time."""
     run = lambda sql: connection.execute(text(sql))  # noqa: E731
     run("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS plan JSONB")
+    run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS phone_rate INTEGER")
+    run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS browser_rate INTEGER")
     run("ALTER TABLE app.talks ALTER COLUMN account_id DROP NOT NULL")
     run("ALTER TABLE app.talks ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT false")
     run("ALTER TABLE app.odd_lines ALTER COLUMN lead_id DROP NOT NULL")
@@ -425,14 +430,20 @@ def balance(db: Session, account_id: int) -> int:
     return int(db.scalar(query))
 
 
+def rates(row: Account) -> tuple[int, int]:
+    """What a phone minute and a browser minute cost this account, in units."""
+    return row.phone_rate or PHONE_RATE, row.browser_rate or BROWSER_RATE
+
+
 def charge_call(db: Session, account_id: int, call_id: str, seconds: int, note: str) -> int:
     """Take credits for a call once, however often this runs. Returns the units taken."""
     request_id = f"call:{account_id}:{call_id}"
     taken = db.scalar(select(Entry).where(Entry.request_id == request_id))
     if taken:
         return -taken.units
-    rate = BROWSER_RATE if call_id.startswith("web-") else PHONE_RATE
-    units = -(-seconds // 30) * rate // 2  # every started half minute
+    phone, browser = rates(db.get(Account, account_id))
+    rate = browser if call_id.startswith("web-") else phone
+    units = -(-seconds // 60) * rate  # 2:01 counts as 3 minutes
     note = f"{note}, {seconds // 60}:{seconds % 60:02} min at ₹{rate / CREDIT:g} a minute"
     if units > 0:
         db.add(

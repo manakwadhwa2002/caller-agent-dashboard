@@ -184,7 +184,39 @@ type Detail = Account & {
   email: string; balance: number; counts: Record<Status, number>; contacts: number; fresh: number;
   calling: Calling & { server_on: boolean }; used: number; entries: { rows: Entry[]; page: Page }; mail: { state: Mail; at: string | null }; jobs: Job[];
   kind: Kind; free: PhoneNumber[]; agents: Agent[];
+  rates: { phone: number | null; browser: number | null; standard_phone: number; standard_browser: number };
 };
+
+/** What a minute costs this account. An empty box means the standard rate. */
+function RatesCard({ account: s, done }: { account: Detail; done: () => Promise<unknown> }) {
+  const show = (rate: number | null) => (rate === null ? "" : String(rate));
+  const [phone, setPhone] = useState(show(s.rates.phone));
+  const [browser, setBrowser] = useState(show(s.rates.browser));
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  const same = phone === show(s.rates.phone) && browser === show(s.rates.browser);
+  const save = () => run(async () => {
+    const rate = (typed: string) => (typed.trim() ? Number(typed) : null);
+    await api(`/admin/accounts/${s.id}`, "PATCH", { phone_rate: rate(phone), browser_rate: rate(browser) });
+    await done(); setSaved(true);
+  });
+  const box = (label: string, value: string, set: (v: string) => void, standard: number) => (
+    <label>{label}<input type="number" inputMode="decimal" min="0.1" max="100" step="0.01" value={value} placeholder={`${standard} (standard)`} disabled={busy} onChange={(e) => { set(e.target.value); setSaved(false); }} /></label>
+  );
+  return (
+    <section className="panel">
+      <h2>Rate per minute</h2>
+      <p className="dim">What {s.name} pays, in credits (1 credit is ₹1). A started minute counts in full, so 2:01 is charged as 3 minutes. Leave a box empty for the standard rate. A new rate applies to calls that end after you save it.</p>
+      <form className="rates" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        {box("Phone call", phone, setPhone, s.rates.standard_phone)}
+        {box("Browser call", browser, setBrowser, s.rates.standard_browser)}
+        <button className="primary" disabled={busy || same}>Save rates</button>
+      </form>
+      <Notice bad>{error}</Notice>
+      {saved && same && <Notice>Rates saved.</Notice>}
+    </section>
+  );
+}
 
 export function AccountPage() {
   const { id } = useParams();
@@ -234,6 +266,7 @@ export function AccountPage() {
       <LoginEmail here id={s.id} email={s.email} mail={s.mail} resent={reload} />
       <Setup account={s} />
       <NumbersCard account={s} done={reload} />
+      <RatesCard key={s.id} account={s} done={reload} />
       <section className="panel account">
           <h2>Account</h2>
           <dl><div><dt>Type</dt><dd>{s.type}</dd></div>

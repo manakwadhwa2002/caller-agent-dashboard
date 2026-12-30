@@ -38,7 +38,7 @@ The tests use a pretend Plivo, so they never call anyone.
 ## Credits
 
 1 credit is 1 rupee. Calls take `RUPEES_PER_MINUTE` (2) on the phone and `BROWSER_RUPEES_PER_MINUTE` (1.5) in the
-browser, for every started half minute, and each is listed in the wallet history. All accounts share one Sarvam
+browser, for every started minute, and each is listed in the wallet history. All accounts share one Sarvam
 and one Plivo account; these deductions are what separates them. An admin adds credits under **Recharge**. The table `app.wallet_audit` records every change to a wallet, with the
 balance after it. Postgres writes it with a trigger, so changes made by hand are there too, and it can't be edited.
 Below 10 credits an account can make one call at a

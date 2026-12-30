@@ -412,7 +412,12 @@ def test_browser_call(db, account, agent, credit):
             "duration_seconds": 61, "transcript": [{"speaker": "caller", "text": "hello"}]}  # fmt: skip
     agent.post("/api/agent/calls", json=call)
     assert account.get("/api/leads/1").json()["channel"] == "Browser call"
-    assert db.scalar(select(Entry.units).where(Entry.kind == "call")) == -225
+    assert db.scalar(select(Entry.units).where(Entry.kind == "call")) == -300  # 1:01 is 2 minutes
+    # The wallet was emptied after they pressed the button
+    credit(20)
+    token = account.post("/api/talk", json={"agent": "school"}).json()["token"]
+    credit(-23)
+    assert agent.post("/api/agent/talk", json={"token": token}).status_code == 404
 
 
 def test_admin_talks_to_an_agent(db, admin, account, agent, credit, monkeypatch):
