@@ -133,6 +133,32 @@ class Plivo:
 
 OPEN = ("queued", "calling")
 
+# Who hung up
+ENDED = {
+    "person": "They hung up",
+    "agent": "The agent ended the call",
+    "silence": "The agent ended the call, as nobody was speaking",
+    "limit": "It reached the longest call length",
+    "fault": "A problem on our side ended the call",
+    "line": "The call got disconnected",
+}
+OURS = {"agent", "silence", "limit", "fault"}
+
+
+def plivo_ended(record: dict) -> str:
+    """What Plivo's record says: they hung up, we did, or the line went."""
+    source = str(record.get("hangup_source") or "").lower()
+    if not source:
+        return ""
+    return {"callee": "person", "caller": "person", "api request": "agent"}.get(source, "line")
+
+
+def who_ended(plivo: str, agent: str) -> str:
+    """Plivo knows best whether it was them or us, and the agent knows why it was us."""
+    if plivo == "person" or agent not in ENDED:
+        return plivo
+    return agent if agent in OURS or not plivo else plivo
+
 
 def callable_contacts(account_id: int):
     """Parents who agreed, didn't ask us to stop, and aren't already in line."""
@@ -199,12 +225,14 @@ def _check_results(db: Session, plivo):
             continue
         seconds = int(record.get("bill_duration") or 0)
         job.duration_seconds = seconds
+        job.ended_by = plivo_ended(record) if seconds else ""
         if seconds > 0:
             who = (job.contact and job.contact.name) or job.phone
             units = charge_call(db, job.account_id, job.call_id, seconds, f"Call to {who}")
             lead = db.scalar(select(Lead).where(Lead.account_id == job.account_id, Lead.call_id == job.call_id))
             if lead:
                 lead.duration_seconds, lead.units = seconds, units
+                lead.ended_by = who_ended(job.ended_by, lead.ended_by)
             _finish(db, job, "talked")
         else:
             _finish(db, job, "no_answer", str(record.get("hangup_cause_name") or ""))

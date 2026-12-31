@@ -66,7 +66,7 @@ function Lead({ first, open, readOnly, info, close, onChanged }: { first: FullLe
         <Score score={lead.score} status={lead.status} />
         <div className="lead-who">
           <h2>{title}</h2><span className="strong">{lead.channel}</span><Heat status={lead.status} />
-          <p>{[lead.name && lead.phone, when(lead.ended_at), lead.seconds && `${length(lead.seconds)} min`, lead.credits && plural(lead.credits, "credit")].filter(Boolean).join(" · ")}</p>
+          <p>{[lead.name && lead.phone, when(lead.ended_at), lead.seconds && `${length(lead.seconds)} min`, lead.credits && plural(lead.credits, "credit"), lead.ended].filter(Boolean).join(" · ")}</p>
         </div>
         <div className="lead-do">
           <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
@@ -84,6 +84,7 @@ function Lead({ first, open, readOnly, info, close, onChanged }: { first: FullLe
         <ul className="calls">{lead.history.map((c) => (
           <li key={c.id}><button aria-pressed={c.id === lead.id} onClick={() => c.id !== lead.id && open(c.id)}>
             <b>{when(c.ended_at)}</b><span>{c.seconds ? `${length(c.seconds)} min` : "–"}</span><Heat status={c.status} /><small>{INTENT[c.intent]}</small>
+            {c.ended && <em>{c.ended}</em>}
           </button></li>
         ))}</ul>
       </section>}
@@ -114,6 +115,7 @@ function Lead({ first, open, readOnly, info, close, onChanged }: { first: FullLe
       <ol className="chat" tabIndex={0} aria-label="Conversation">
         {lines.map((l, i) => <li key={i} className={l.speaker}><span>{l.speaker === "caller" ? kind.person : "Voice agent"}</span><p>{l.text}</p></li>)}
         {!lines.length && <li className="none">{lead.transcript.length ? `Nothing matches “${filter}”.` : "Nothing was said on this call."}</li>}
+        {!filter.trim() && lead.ended && <li className="over">{lead.ended}{lead.seconds > 0 && ` · ${length(lead.seconds)} min`}</li>}
       </ol>
 
       {readOnly ? <>

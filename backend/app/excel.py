@@ -199,7 +199,7 @@ def leads_file(rows: list[list], kind: Kind) -> bytes:
         *((f.label, f.width) for f in kind.fields), ("Phone", 17), ("What they want", 20),
         ("Main concern", 16), ("Agreed to WhatsApp", 20), ("WhatsApp number", 18),
         ("Summary", 60), (f"What the {kind.person} said", 70), ("Full conversation", 80),
-        ("Call length (seconds)", 21), ("Credits used", 13), ("Followed up", 13),
+        ("Call length (seconds)", 21), ("Who hung up", 30), ("Credits used", 13), ("Followed up", 13),
         ("Your note", 40),
     ]  # fmt: skip
     book = Workbook()

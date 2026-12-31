@@ -129,9 +129,10 @@ export type Lead = {
 export type FollowUpInfo = { calling: Calling; balance: number; whatsapp: boolean; plans: boolean };
 export type GrowthPlan = { school: string; admissions: number; fee: number };
 /** One call with a person, to choose from. */
-export type PastCall = { id: number; ended_at: string; seconds: number; status: Status; intent: string; summary: string };
+export type PastCall = { id: number; ended_at: string; seconds: number; status: Status; intent: string; summary: string; ended?: string };
 export type FullLead = Lead & {
   history: PastCall[];
+  ended?: string; // who hung up, in words
   kind: Kind;
   rationale: string; next_step: { title: string; how: string }; channel: string;
   contact_notes: string; whatsapp: string; do_not_contact: boolean; agent_status: Status;

@@ -310,7 +310,8 @@ button.wa { background: var(--mint); border-color: var(--mint-line); color: var(
 
 .calls { display: grid; gap: 8px; margin-top: 10px; max-height: 236px; overflow: auto; }
 .calls button { display: grid; grid-template-columns: minmax(0, 1.4fr) auto auto minmax(0, 1fr); align-items: center; gap: 4px 16px; width: 100%; height: auto; padding: 11px 16px; text-align: left; font-weight: 400; background: var(--raise); }
-.calls .heat { justify-self: start; }
+.calls .heat { justify-self: start; } .calls em { grid-column: 1 / -1; font-style: normal; font-size: 13px; color: var(--dim); }
+.chat .over { justify-self: center; max-width: 100%; font-size: 13px; color: var(--dim); text-align: center; }
 .calls button[aria-pressed="true"] { border-color: #f0c48c; background: #fbdcb4; } .calls b { font-weight: 600; } .calls small { text-align: right; }
 @media (max-width: 520px) { .calls button { grid-template-columns: 1fr auto; } .calls small { text-align: left; } }
 

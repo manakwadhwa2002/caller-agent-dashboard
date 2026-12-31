@@ -7,6 +7,7 @@ Run: uvicorn app.main:app --port 8100
 import hmac
 import logging
 import os
+import re
 import secrets
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -355,12 +356,23 @@ def same_person(lead: Lead):
     return and_(Lead.account_id == lead.account_id, Lead.phone == lead.phone if lead.phone else Lead.id == lead.id)
 
 
+GOODBYE = re.compile(r"\b(?:good ?)?bye\b|बाय|अलविदा", re.IGNORECASE)
+
+
+def ended(lead: Lead) -> str:
+    """Who hung up, in words. Empty if we don't know."""
+    agent = [line["text"] for line in lead.transcript if line["speaker"] == "agent"]
+    if lead.ended_by == "person" and agent and GOODBYE.search(agent[-1]):
+        return "They hung up after the goodbye"
+    return calling.ENDED.get(lead.ended_by, "")
+
+
 def history(db: Session, lead: Lead) -> list[dict]:
     """Every call with this person, newest first."""
     calls = db.scalars(select(Lead).where(same_person(lead)).order_by(Lead.ended_at.desc(), Lead.id.desc()).limit(50))
     return [
         {"id": c.id, "ended_at": stamp(c.ended_at), "seconds": c.duration_seconds, "status": c.status,
-         "intent": c.intent, "summary": c.summary}
+         "intent": c.intent, "summary": c.summary, "ended": ended(c)}
         for c in calls
     ]  # fmt: skip
 
@@ -412,7 +424,7 @@ def lead_json(lead: Lead, db: Session | None = None) -> dict:
             "whatsapp": lead.whatsapp_number if lead.whatsapp_consent else "",
             "do_not_contact": bool(contact and contact.do_not_contact),
             "agent_status": lead.agent_status, "credits": credits(lead.units), "note": lead.note,
-            "transcript": lead.transcript, "history": history(db, lead),
+            "transcript": lead.transcript, "history": history(db, lead), "ended": ended(lead),
             "plan": lead.plan if kind.makes_plan else None,
             "messages": [
                 {"id": m.id, "at": stamp(m.created_at), "kind": m.kind, "status": m.status, "detail": m.detail}
@@ -591,7 +603,7 @@ def download_leads(db: DB, user: AccountUser, status: Search = "", q: Search = "
                 lead.phone, INTENT.get(lead.intent, ""),
                 CONCERN.get(lead.pain_point, ""), "Yes" if lead.whatsapp_consent else "No",
                 lead.whatsapp_number if lead.whatsapp_consent else "", lead.summary,
-                "\n".join(said), "\n".join(talk), lead.duration_seconds, credits(lead.units),
+                "\n".join(said), "\n".join(talk), lead.duration_seconds, ended(lead), credits(lead.units),
                 "Yes" if lead.followed_up else "No", lead.note,
             ]
         )  # fmt: skip
@@ -1383,7 +1395,8 @@ def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
         "jobs": [
             {"id": j.id, "name": j.contact.name if j.contact else "", "phone": j.phone,
              "status": j.status, "detail": j.detail, "at": stamp(j.started_at or j.created_at),
-             "seconds": j.duration_seconds, "talking_since": stamp(j.answered_at)}
+             "seconds": j.duration_seconds, "talking_since": stamp(j.answered_at),
+             "ended": calling.ENDED.get(j.ended_by, "")}
             for j in db.scalars(jobs.order_by(Job.id.desc()).limit(10))
         ],
     }  # fmt: skip
@@ -1896,6 +1909,7 @@ class FinishedCall(BaseModel):
     account: int | None = None
     agent: Literal[("", *AGENTS)] = ""
     duration_seconds: int = Field(0, ge=0, le=14_400)
+    ended_by: str = ""
     pain_point: Literal[tuple(key for key in CONCERN if key)] | None = None
     school_name: str = Field("", max_length=300)
     admissions: int | None = None
@@ -1978,6 +1992,7 @@ def save_call(db: Session, call: FinishedCall) -> dict:
         agent=agent,
         ended_at=call.ended_at.astimezone(timezone.utc).replace(tzinfo=None, microsecond=0),
         phone=phone, duration_seconds=seconds, units=units, status=call.status,
+        ended_by=calling.who_ended(job.ended_by if job else "", call.ended_by),
         agent_status=call.status, score=call.score, pain_point=call.pain_point or "",
         intent=intent, whatsapp_consent=call.whatsapp_consent,
         whatsapp_number=excel.clean_phone(call.whatsapp_number) or (phone if call.whatsapp_consent else ""),

@@ -252,6 +252,7 @@ class Job(Base):
     started_at: Mapped[datetime | None]
     answered_at: Mapped[datetime | None]  # they picked up, so it is no longer ringing
     duration_seconds: Mapped[int] = mapped_column(default=0)
+    ended_by: Mapped[str] = mapped_column(String(10), default="", server_default="")  # what Plivo says, see calling.py
 
 
 class Lead(Base):
@@ -268,6 +269,7 @@ class Lead(Base):
     ended_at: Mapped[datetime] = mapped_column(index=True)
     phone: Mapped[str] = mapped_column(String(20), default="")
     duration_seconds: Mapped[int] = mapped_column(default=0)
+    ended_by: Mapped[str] = mapped_column(String(10), default="", server_default="")  # a key of calling.ENDED
     units: Mapped[int] = mapped_column(default=0)
     status: Mapped[str] = mapped_column(String(15), index=True)  # the account can change it
     agent_status: Mapped[str] = mapped_column(String(15))  # what the call agent decided
@@ -350,6 +352,8 @@ def _upgrade(connection):
     run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS browser_rate INTEGER")
     run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS call_from INTEGER")
     run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS call_until INTEGER")
+    run("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS ended_by VARCHAR(10) NOT NULL DEFAULT ''")
+    run("ALTER TABLE app.call_jobs ADD COLUMN IF NOT EXISTS ended_by VARCHAR(10) NOT NULL DEFAULT ''")
     run("ALTER TABLE app.talks ALTER COLUMN account_id DROP NOT NULL")
     run("ALTER TABLE app.talks ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT false")
     run("ALTER TABLE app.odd_lines ALTER COLUMN lead_id DROP NOT NULL")

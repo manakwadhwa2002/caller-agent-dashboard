@@ -6,6 +6,7 @@ from threading import Barrier, Thread
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from test_api import CALL
 
 from app import calling, main
 from app.db import Account, Job, PhoneNumber, balance, now
@@ -285,3 +286,36 @@ def test_front_desk_from_contact_to_lead(db, account, admin, agent, add, credit,
     lead = account.get(f"/api/leads/{lead}").json()
     assert lead["next_step"]["title"] == "Confirm the meeting" and "told us what they need" in lead["rationale"]
     assert lead["plan"] is None and lead["kind"]["key"] == "front_desk"
+
+
+def test_who_hung_up(db, account, admin, agent, add, credit, plivo):
+    """Plivo knows if it was them or us, the agent knows why. Either may come first."""
+    credit(100)
+    cases = [  # Plivo's word, the agent's word, agent's last line, what the dashboard says
+        ("Callee", "person", "Namaste", "They hung up"),
+        ("Callee", "agent", "Thank you, गुडबाय।", "They hung up after the goodbye"),
+        ("API Request", "silence", "Hello?", "The agent ended the call, as nobody was speaking"),
+        ("API Request", "", "Bye.", "The agent ended the call"),
+        ("Carrier", "person", "Namaste", "The call got disconnected"),
+        ("Plivo", "limit", "Namaste", "It reached the longest call length"),
+        ("", "made up", "Namaste", ""),
+    ]
+    for n, (source, ours, line, words) in enumerate(cases, 1):
+        person = add(name=f"P{n}", phone=f"+9198000010{n:02}")
+        start(account, person.id)
+        calling.tick(db, plivo, ALWAYS)
+        done = {"bill_duration": 9, "hangup_source": source}
+        body = CALL | {"call_id": f"call-{n}", "caller": person.phone, "ended_by": ours}
+        body["transcript"] = [{"speaker": "agent", "text": line}, {"speaker": "caller", "text": "Hello."}]
+        if n % 2:
+            plivo.results[f"call-{n}"] = done
+            calling.tick(db, plivo, ALWAYS)
+        lead = agent.post("/api/agent/calls", json=body).json()["lead_id"]
+        plivo.results[f"call-{n}"] = done
+        calling.tick(db, plivo, ALWAYS)
+        db.expire_all()
+        full = account.get(f"/api/leads/{lead}").json()
+        assert full["ended"] == full["history"][0]["ended"] == words, (source, ours)
+    assert admin.get("/api/admin/accounts/1").json()["jobs"][-1]["ended"] == "They hung up"
+    web = agent.post("/api/agent/calls", json=CALL | {"call_id": "in-1", "ended_by": "person"}).json()["lead_id"]
+    assert account.get(f"/api/leads/{web}").json()["ended"] == "They hung up"  # they rang us, so only the agent knows

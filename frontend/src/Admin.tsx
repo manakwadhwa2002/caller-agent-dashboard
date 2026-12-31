@@ -179,7 +179,7 @@ export function NewAccount() {
   );
 }
 
-type Job = { id: number; name: string; phone: string; status: string; detail: string; at: string; seconds: number; talking_since: string | null };
+type Job = { id: number; name: string; phone: string; status: string; detail: string; at: string; seconds: number; talking_since: string | null; ended?: string };
 type Detail = Account & {
   email: string; balance: number; counts: Record<Status, number>; contacts: number; fresh: number;
   calling: Calling & { server_on: boolean }; used: number; entries: { rows: Entry[]; page: Page }; mail: { state: Mail; at: string | null }; jobs: Job[];
@@ -343,7 +343,7 @@ export function AccountPage() {
           <table><thead><tr><th>Name</th><th>Result</th><th>Time</th><th className="n">Length</th></tr></thead>
             <tbody>{s.jobs.map((j) => <tr key={j.id}>
               <td data-label="Name" className="strong">{j.name || j.phone}</td>
-              <td data-label="Result"><CallState state={j.status} since={j.talking_since} />{j.detail && <small>{j.detail}</small>}</td>
+              <td data-label="Result"><CallState state={j.status} since={j.talking_since} />{(j.detail || j.ended) && <small>{j.detail || j.ended}</small>}</td>
               <td data-label="Time">{when(j.at)}</td><td data-label="Length" className="n">{j.seconds ? length(j.seconds) : "–"}</td></tr>)}</tbody></table>
         )}
       </section>
