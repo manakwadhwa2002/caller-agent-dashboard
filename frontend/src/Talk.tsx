@@ -121,7 +121,7 @@ export function Talk({ admin = false }: { admin?: boolean }) {
         {live && <p className="clock">{length(seconds)}</p>}
         {state === "ended" && (admin ? <p>If the agent said something odd, it shows up in <Link to="/odd-lines">Speech</Link> in about a minute.</p> : <p>If you spoke, it shows up in <Link to="/leads">Leads</Link> in about a minute.</p>)}
         {!live && state !== "starting" && data && data.agents.length > 1 && <label>Agent<select value={agent!.key} onChange={(e) => setChoice(e.target.value)}>{data.agents.map((a) => <option key={a.key} value={a.key}>{a.label}</option>)}</select></label>}
-        {state === "idle" && data && <p>{agent ? "It talks just as it does on a phone call. Use headphones if you hear an echo." : "No agent is linked to your account yet. Your account manager can add one."}</p>}
+        {state === "idle" && data && <p>{agent ? "It talks just as it does on a phone call. Use headphones if you hear an echo." : "You don't have an agent to talk to yet. Your account manager can add one."}</p>}
         <Notice bad>{problem}</Notice>
         <div className="row">
           {live ? <>

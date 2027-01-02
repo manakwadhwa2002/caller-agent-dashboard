@@ -62,6 +62,8 @@ class Account(Base):
     # When it may call, in minutes after midnight in India. Both empty means the usual hours.
     call_from: Mapped[int | None]
     call_until: Mapped[int | None]
+    # The agents it can talk to in the browser, chosen by an admin. NULL means the ones on its numbers.
+    talk_agents: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
@@ -355,6 +357,7 @@ def _upgrade(connection):
     run("ALTER TABLE app.leads ADD COLUMN IF NOT EXISTS ended_by VARCHAR(10) NOT NULL DEFAULT ''")
     run("ALTER TABLE app.call_jobs ADD COLUMN IF NOT EXISTS ended_by VARCHAR(10) NOT NULL DEFAULT ''")
     run("ALTER TABLE app.talks ALTER COLUMN account_id DROP NOT NULL")
+    run("ALTER TABLE app.accounts ADD COLUMN IF NOT EXISTS talk_agents JSONB")
     run("ALTER TABLE app.talks ADD COLUMN IF NOT EXISTS done BOOLEAN NOT NULL DEFAULT false")
     run("ALTER TABLE app.odd_lines ALTER COLUMN lead_id DROP NOT NULL")
     run("ALTER TABLE app.odd_lines ADD COLUMN IF NOT EXISTS agent VARCHAR(20) NOT NULL DEFAULT ''")

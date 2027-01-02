@@ -228,6 +228,11 @@ def agents_of(db: Session, row: Account) -> list[str]:
     return list(dict.fromkeys(number.agent for number in numbers_of(db, row.id)))
 
 
+def talks_to(db: Session, row: Account) -> list[str]:
+    """The agents it can talk to in the browser: the ones an admin chose, or else the ones on its numbers."""
+    return agents_of(db, row) if row.talk_agents is None else [key for key in AGENTS if key in row.talk_agents]
+
+
 def account_kind(db: Session, row: Account) -> Kind:
     return form_for(agents_of(db, row), row.kind)
 
@@ -876,7 +881,7 @@ def send_plan(db: DB, user: AccountUser, lead_id: int, form: SendPlan):
 
 @account.get("/talk")
 def who_talks(db: DB, user: AccountUser):
-    agents = [agent_json(agent) for agent in agents_of(db, user.account)]
+    agents = [agent_json(agent) for agent in talks_to(db, user.account)]
     left = balance(db, user.account_id)
     return {
         "balance": credits(left),
@@ -893,7 +898,7 @@ class TalkForm(BaseModel):
 @account.post("/talk")
 def start_talk(db: DB, user: AccountUser, form: TalkForm):
     """A pass for one browser call. The website hands it to the voice agent, which checks it."""
-    if form.agent not in agents_of(db, user.account):
+    if form.agent not in talks_to(db, user.account):
         raise HTTPException(400, "Choose one of your agents.")
     if not TALK_URL.startswith("ws"):
         raise HTTPException(503, "Browser calls aren't set up on the server yet.")
@@ -1404,6 +1409,7 @@ def get_account(db: DB, user: AdminUser, account_id: int, p: PageNumber = 1):
             "standard_phone": credits(PHONE_RATE), "standard_browser": credits(BROWSER_RATE),
         },
         "hours": {"own": row.call_from is not None, "usual": [m / 60 for m in call_settings.usual_hours(row.id)]},
+        "talk": {"own": row.talk_agents is not None, "agents": talks_to(db, row)},
         "entries": entries(db, row.id, p, admin=True),
         "jobs": [
             {"id": j.id, "name": j.contact.name if j.contact else "", "phone": j.phone,
@@ -1634,6 +1640,8 @@ class AccountSettings(BaseModel):
     phone_rate: Rate = None  # credits a minute. Sent empty, it goes back to the standard rate.
     browser_rate: Rate = None
     call_hours: CallHours | None = None  # sent empty, it goes back to the usual hours
+    # Sent as null, it goes back to the agents on its numbers. An empty list is none at all.
+    talk_agents: list[Literal[tuple(AGENTS)]] | None = Field(None, max_length=50)
 
 
 @admin.patch("/accounts/{account_id}")
@@ -1653,6 +1661,10 @@ def change_account(db: DB, user: AdminUser, account_id: int, form: AccountSettin
             raise HTTPException(400, "The last call time must be later than the first.")
         row.call_from, row.call_until = (int(hours.start * 60), int(hours.end * 60)) if hours else (None, None)
         log.info("Account %s: calling hours set to %s by %s", row.id, hours, user.email)
+    if "talk_agents" in form.model_fields_set:
+        chosen = form.talk_agents
+        row.talk_agents = None if chosen is None else [key for key in AGENTS if key in chosen]
+        log.info("Account %s: browser agents set to %s by %s", row.id, row.talk_agents, user.email)
     if not (row.active and row.can_call):
         calling.cancel_queued(db, row.id)
     db.commit()

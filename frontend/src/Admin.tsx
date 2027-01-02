@@ -186,6 +186,7 @@ type Detail = Account & {
   kind: Kind; free: PhoneNumber[]; agents: Agent[];
   rates: { phone: number | null; browser: number | null; standard_phone: number; standard_browser: number };
   hours: { own: boolean; usual: [number, number] };
+  talk?: { own: boolean; agents: string[] };
 };
 
 /** What a minute costs this account. An empty box means the standard rate. */
@@ -259,6 +260,38 @@ function HoursCard({ account: s, done }: { account: Detail; done: () => Promise<
   );
 }
 
+/** Which agents this account can try on its Talk page. */
+function TalkCard({ account: s, talk, done }: { account: Detail; talk: { own: boolean; agents: string[] }; done: () => Promise<unknown> }) {
+  const [own, setOwn] = useState(talk.own);
+  const [picked, setPicked] = useState(talk.agents);
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  const list = (keys: string[]) => s.agents.filter((a) => keys.includes(a.key)).map((a) => a.label).join(", ");
+  const onNumbers = list(s.numbers.map((n) => n.agent));
+  const same = own === talk.own && (!own || list(picked) === list(talk.agents));
+  const save = () => run(async () => {
+    await api(`/admin/accounts/${s.id}`, "PATCH", { talk_agents: own ? picked : null });
+    await done(); setSaved(true);
+  });
+  return (
+    <section className="panel">
+      <h2>Talk page</h2>
+      <p className="dim">The agents {s.name} can talk to from the browser. This doesn't change who answers their phone numbers.</p>
+      <form className="talk-access" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        <label>Agents<select value={own ? "own" : "numbers"} disabled={busy} onChange={(e) => { setOwn(e.target.value === "own"); setSaved(false); }}>
+          <option value="numbers">Same as their phone numbers ({onNumbers || "none linked yet"})</option><option value="own">Choose agents</option></select></label>
+        {own && <fieldset disabled={busy}><legend className="sr">Agents they can talk to</legend>
+          {s.agents.map((a) => <label key={a.key} className="check"><input type="checkbox" checked={picked.includes(a.key)} onChange={(e) => { setPicked(e.target.checked ? [...picked, a.key] : picked.filter((k) => k !== a.key)); setSaved(false); }} /><span>{a.label}<small>{a.about}</small></span></label>)}
+        </fieldset>}
+        {own && !picked.length && <p className="dim">With none ticked, they can't talk to any agent.</p>}
+        <button className="primary" disabled={busy || same}>Save agents</button>
+      </form>
+      <Notice bad>{error}</Notice>
+      {saved && same && <Notice>{talk.agents.length ? `Saved. ${s.name} can talk to: ${list(talk.agents)}.` : `Saved. ${s.name} can't talk to any agent now.`}</Notice>}
+    </section>
+  );
+}
+
 export function AccountPage() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
@@ -320,6 +353,7 @@ export function AccountPage() {
       <LoginEmail here id={s.id} email={s.email} mail={s.mail} resent={reload} />
       <Setup account={s} />
       <NumbersCard account={s} done={reload} />
+      {s.talk && <TalkCard key={`talk${s.id}`} account={s} talk={s.talk} done={reload} />}
       <RatesCard key={s.id} account={s} done={reload} />
       <HoursCard key={`hours${s.id}`} account={s} done={reload} />
       <section className="panel account">

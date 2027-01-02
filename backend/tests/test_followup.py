@@ -456,3 +456,34 @@ def test_browser_pass_expires_and_is_limited(db, account, agent, credit):
     assert agent.post("/api/agent/talk", json={"token": token}).status_code == 404
     codes = [account.post("/api/talk", json={"agent": "school"}).status_code for _ in range(10)]
     assert codes == [200] * 9 + [429]
+
+
+def test_admin_chooses_who_an_account_talks_to(db, admin, account, other, agent, credit, monkeypatch):
+    monkeypatch.setattr(main, "TALK_URL", "wss://agent.test/talk")
+    credit(100)
+    path = "/api/admin/accounts/1"
+    sees = lambda who=account: [a["key"] for a in who.get("/api/talk").json()["agents"]]  # noqa: E731
+    allow = lambda agents: admin.patch(path, json={"talk_agents": agents}).status_code  # noqa: E731
+    talk = lambda key: account.post("/api/talk", json={"agent": key})  # noqa: E731
+    others, form = sees(other), account.get("/api/me").json()["kind"]
+    assert sees() == ["school"] and admin.get(path).json()["talk"] == {"own": False, "agents": ["school"]}
+    assert talk("learning").status_code == 400  # not theirs yet
+
+    assert allow(["learning", "growth", "learning"]) == 200  # neither is on a number of theirs
+    assert sees() == ["growth", "learning"] and sees(other) == others
+    assert admin.get(path).json()["talk"] == {"own": True, "agents": ["growth", "learning"]}
+    assert talk("school").status_code == 400  # still on their number, but not for the browser
+    claimed = agent.post("/api/agent/talk", json={"token": talk("learning").json()["token"]}).json()
+    assert (claimed["agent"], claimed["account"]) == ("learning", 1)
+    body = {"call_id": claimed["call_id"], "ended_at": "2026-12-29T10:00:00Z", "status": "warm", "duration_seconds": 30,
+            "transcript": [{"speaker": "caller", "text": "hello"}]}  # fmt: skip
+    lead = agent.post("/api/agent/calls", json=body).json()["lead_id"]
+    assert account.get(f"/api/leads/{lead}").json()["kind"]["key"] == "learning"
+    numbers = admin.get(path).json()["numbers"]
+    assert [n["agent"] for n in numbers] == ["school"] and account.get("/api/me").json()["kind"] == form
+
+    admin.patch(path, json={"can_call": True})  # another setting leaves the choice alone
+    assert sees() == ["growth", "learning"]
+    assert allow([]) == 200 and sees() == [] and talk("school").status_code == 400
+    assert allow(["nobody"]) == 422 and account.patch(path, json={"talk_agents": None}).status_code in (401, 403, 404)
+    assert allow(None) == 200 and sees() == ["school"] and not admin.get(path).json()["talk"]["own"]
