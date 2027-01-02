@@ -319,3 +319,19 @@ def test_who_hung_up(db, account, admin, agent, add, credit, plivo):
     assert admin.get("/api/admin/accounts/1").json()["jobs"][-1]["ended"] == "They hung up"
     web = agent.post("/api/agent/calls", json=CALL | {"call_id": "in-1", "ended_by": "person"}).json()["lead_id"]
     assert account.get(f"/api/leads/{web}").json()["ended"] == "They hung up"  # they rang us, so only the agent knows
+
+
+def test_learning_agent_from_contact_to_lead(db, account, admin, agent, add, credit, plivo):
+    credit(100)
+    admin.put("/api/admin/accounts/1/numbers/1", json={"number": 1, "agent": "learning"})
+    person = add(details={"child_name": "Aarav", "grade": "7"})
+    start(account, person.id)
+    calling.tick(db, plivo, ALWAYS)
+    known = agent.get("/api/agent/caller", params={"call_id": "call-1"}).json()
+    assert (known["agent"], known["child_name"], known["grade"], known["outgoing"]) == ("learning", "Aarav", "7", True)
+    body = CALL | {"call_id": "call-1", "agent": "learning", "pain_point": "memory", "intent": "details_requested",
+                   "whatsapp_consent": True, "score": 70, "status": "hot"}  # fmt: skip
+    lead = account.get(f"/api/leads/{agent.post('/api/agent/calls', json=body).json()['lead_id']}").json()
+    assert (lead["kind"]["key"], lead["concern"], lead["status"], lead["plan"]) == ("learning", "memory", "hot", None)
+    assert "asked for details (+35)" in lead["rationale"] and "70" in lead["rationale"]
+    assert lead["next_step"]["title"] == "Share the details they asked for"

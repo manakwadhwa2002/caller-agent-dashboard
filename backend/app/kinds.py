@@ -78,6 +78,19 @@ AGENTS = {
         concerns=("shed", "mezzanine", "cutting", "tank", "fabrication", "other"),
         meets=True,
     ),
+    "learning": Kind(
+        label="Learning program agent",
+        about="Calls parents about a memory and study skills program for children, and offers a free demo link.",
+        voice="Aarti",
+        person="parent",
+        people="parents",
+        name_label="Parent name",
+        fields=(
+            Field("child_name", "Child name", "The call sounds more personal with it."),
+            Field("grade", "Class", "For example 7.", 10, 20),
+        ),
+        concerns=("memory", "stress", "revision", "digital", "skills", "other"),
+    ),
 }
 
 TYPES = {"school": "School", "office": "Office", "general": "Other"}

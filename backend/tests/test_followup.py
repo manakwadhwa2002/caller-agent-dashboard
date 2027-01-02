@@ -423,7 +423,12 @@ def test_browser_call(db, account, agent, credit):
 def test_admin_talks_to_an_agent(db, admin, account, agent, credit, monkeypatch):
     monkeypatch.setattr(main, "TALK_URL", "wss://agent.test/talk")
     credit(100)
-    assert [a["key"] for a in admin.get("/api/admin/talk").json()["agents"]] == ["school", "growth", "front_desk"]
+    assert [a["key"] for a in admin.get("/api/admin/talk").json()["agents"]] == [
+        "school",
+        "growth",
+        "front_desk",
+        "learning",
+    ]
     assert account.post("/api/admin/talk", json={"agent": "school"}).status_code == 404
     assert admin.post("/api/admin/talk", json={"agent": "nobody"}).status_code == 400
     token = admin.post("/api/admin/talk", json={"agent": "growth"}).json()["token"]

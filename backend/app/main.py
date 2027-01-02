@@ -124,6 +124,8 @@ CONCERN = {
     "cutting": "Cutting or welding work",
     "tank": "Storage tank",
     "fabrication": "Steel fabrication",
+    "memory": "Forgets what they study",
+    "skills": "Vedic maths, abacus or coding",
     "other": "Something else",
     "": "Not clear",
 }
@@ -1862,6 +1864,7 @@ def caller(db: DB, call_id: Search, phone: Search = "", ours: Search = ""):
     return {
         "agent": agent, "account": account_id, "phone": contact.phone if contact else "",
         "parent_name": contact.name if contact else "", "child_name": details.get("child_name", ""),
+        "grade": details.get("grade", ""),
         "school_name": details.get("school_name", ""), "admissions": details.get("admissions", ""),
         "company": details.get("company", ""), "requirement": details.get("requirement", ""),
         "city": details.get("city", ""), "earlier": earlier, "outgoing": bool(job),
