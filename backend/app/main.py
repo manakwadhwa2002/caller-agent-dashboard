@@ -1876,7 +1876,7 @@ def caller(db: DB, call_id: Search, phone: Search = "", ours: Search = ""):
     return {
         "agent": agent, "account": account_id, "phone": contact.phone if contact else "",
         "parent_name": contact.name if contact else "", "child_name": details.get("child_name", ""),
-        "grade": details.get("grade", ""),
+        "grade": details.get("grade", ""), "relation": details.get("relation", ""),
         "school_name": details.get("school_name", ""), "admissions": details.get("admissions", ""),
         "company": details.get("company", ""), "requirement": details.get("requirement", ""),
         "city": details.get("city", ""), "earlier": earlier, "outgoing": bool(job),

@@ -99,6 +99,7 @@ def template(kind: Kind) -> bytes:
     sample = {"name": "Sunita Sharma", "phone": "98XXXXXX10", "agreed": "Yes", "notes": "Asked for a call"}
     sample |= {
         "child_name": "Aarav",
+        "relation": "Mother",
         "grade": "10",
         "company": "Sharma Traders",
         "purpose": "Visit on Friday",

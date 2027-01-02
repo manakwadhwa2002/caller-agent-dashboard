@@ -86,7 +86,8 @@ AGENTS = {
         people="parents",
         name_label="Parent name",
         fields=(
-            Field("child_name", "Child name", "The call sounds more personal with it."),
+            Field("child_name", "Child name", "The call opens with it."),
+            Field("relation", "Relation to the child", "Mother, Father or another relation.", 22, 30),
             Field("grade", "Class", "For example 7.", 10, 20),
         ),
         concerns=("memory", "stress", "revision", "digital", "skills", "other"),

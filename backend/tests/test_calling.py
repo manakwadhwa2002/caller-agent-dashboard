@@ -324,11 +324,12 @@ def test_who_hung_up(db, account, admin, agent, add, credit, plivo):
 def test_learning_agent_from_contact_to_lead(db, account, admin, agent, add, credit, plivo):
     credit(100)
     admin.put("/api/admin/accounts/1/numbers/1", json={"number": 1, "agent": "learning"})
-    person = add(details={"child_name": "Aarav", "grade": "7"})
+    person = add(details={"child_name": "Aarav", "grade": "7", "relation": "Mother"})
     start(account, person.id)
     calling.tick(db, plivo, ALWAYS)
     known = agent.get("/api/agent/caller", params={"call_id": "call-1"}).json()
     assert (known["agent"], known["child_name"], known["grade"], known["outgoing"]) == ("learning", "Aarav", "7", True)
+    assert known["relation"] == "Mother"
     body = CALL | {"call_id": "call-1", "agent": "learning", "pain_point": "memory", "intent": "details_requested",
                    "whatsapp_consent": True, "score": 70, "status": "hot"}  # fmt: skip
     lead = account.get(f"/api/leads/{agent.post('/api/agent/calls', json=body).json()['lead_id']}").json()
