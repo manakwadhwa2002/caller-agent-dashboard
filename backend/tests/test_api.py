@@ -1,6 +1,6 @@
 import io
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from conftest import PASSWORD, Client
@@ -679,3 +679,24 @@ def test_one_lead_per_person_with_every_call(db, admin, account, other, agent, a
     hidden = [post(call_id=f"h{n}", caller="") for n in range(2)]  # nobody's number, so never joined together
     assert [account.get(f"/api/leads/{h}").json()["history"][0]["id"] for h in hidden] == hidden
     assert account.get("/api/leads").json()["page"]["total"] == 4 and other.get("/api/leads").json()["rows"] == []
+
+
+def test_calls_today(db, account, other, agent, add, monkeypatch):
+    """Today starts at midnight in India, which is 18:30 the day before in UTC."""
+    monkeypatch.setattr(main, "now", lambda: datetime(2026, 12, 30, 5, 0))
+    today = lambda who: who.get("/api/dashboard").json()["today"]  # noqa: E731
+    assert today(account) == {"total": 0, "missed": 0, "counts": dict.fromkeys(main.STATUS, 0)}
+    times = [("2026-12-29T18:29:59Z", "hot"), ("2026-12-29T18:30:00Z", "hot"), ("2026-12-30T04:00:00Z", "warm"),
+             ("2026-12-30T04:10:00Z", "cold"), ("2026-12-30T04:20:00Z", "cold")]  # fmt: skip
+    for n, (at, status) in enumerate(times):  # all with one person, and each is a call
+        body = CALL | {"call_id": f"t{n}", "ended_at": at, "status": status}
+        assert agent.post("/api/agent/calls", json=body).status_code == 200
+    person = add(phone="+919800000077")
+    for at, status in ((18, "no_answer"), (19, "no_answer"), (19, "cancelled")):
+        db.add(Job(account_id=1, contact_id=person.id, phone=person.phone, status=status,
+                   started_at=datetime(2026, 12, 29, at)))  # fmt: skip
+    db.commit()
+    got = today(account)
+    assert (got["total"], got["missed"]) == (4, 1)
+    assert got["counts"] == {"hot": 1, "warm": 1, "cold": 2, "needs_review": 0}
+    assert today(other)["total"] == today(other)["missed"] == 0

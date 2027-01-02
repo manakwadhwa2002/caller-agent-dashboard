@@ -31,7 +31,9 @@ export function SearchBox({ value, onSearch, label }: { value: string; onSearch:
   return <input type="search" aria-label={label} placeholder={label} maxLength={80} value={text} onChange={(e) => setText(e.target.value)} />;
 }
 
-type Dash = { balance: number; counts: Record<Status, number>; recent: Lead[]; waiting: Lead[]; contacts: number; to_call: number };
+type Dash = { balance: number; counts: Record<Status, number>; recent: Lead[]; waiting: Lead[]; contacts: number; to_call: number; today?: Today };
+/** Calls since midnight in India. total is the ones someone talked on, missed the ones nobody took. */
+type Today = { total: number; missed: number; counts: Record<Status, number> };
 
 export function Dashboard() {
   const { data, error, reload } = useLoad<Dash>("/dashboard", () => 30_000);
@@ -40,7 +42,12 @@ export function Dashboard() {
   return (
     <>
       <div className="title"><h1>Overview</h1><div className="row"><Link className="button" to="/talk">Talk to your agent</Link><Link className="button primary" to="/contacts">Add contacts</Link></div></div>
-      <ul className="tiles">
+      <ul className={data.today ? "tiles five" : "tiles"}>
+        {data.today && <li className="today"><Link to="/leads">
+          <span>Calls today</span><b>{num(data.today.total)}</b>
+          <small>{data.today.missed ? `${num(data.today.missed)} more not picked up` : "Since midnight"}</small>
+          <dl>{ORDER.filter((s) => s !== "needs_review" || data.today!.counts[s]).map((s) => <div key={s}><dt><Heat status={s} /></dt><dd>{num(data.today!.counts[s])}</dd></div>)}</dl>
+        </Link></li>}
         <li className="hot"><Link to="/leads?status=hot"><span>Hot leads</span><b>{num(data.counts.hot)}</b><small>{data.waiting.length ? `${num(data.waiting.length)}${data.waiting.length === 6 ? " or more" : ""} to follow up` : "All followed up"}</small></Link></li>
         <li><Link to="/leads"><span>All leads</span><b>{num(total)}</b><small>{num(data.counts.warm)} warm, {num(data.counts.cold)} cold</small></Link></li>
         <li><Link to="/contacts?state=new"><span>Ready to call</span><b>{num(data.to_call)}</b><small>of {plural(data.contacts, "contact")}</small></Link></li>

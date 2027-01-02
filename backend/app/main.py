@@ -487,6 +487,16 @@ def my_numbers(db: DB, user: AccountUser):
     return [number_json(number) for number in numbers_of(db, user.account_id)]
 
 
+def calls_today(db: Session, account_id: int) -> dict:
+    """Every call since midnight in India: the ones someone talked on, by how they went, and the ones nobody took."""
+    midnight = to_ist(now()).replace(hour=0, minute=0, second=0, microsecond=0)
+    since = midnight.astimezone(timezone.utc).replace(tzinfo=None)
+    talked = select(Lead.status, func.count()).where(Lead.account_id == account_id, Lead.ended_at >= since)
+    counts = dict.fromkeys(STATUS, 0) | dict(db.execute(talked.group_by(Lead.status)).all())
+    missed = select(Job.id).where(Job.account_id == account_id, Job.status == "no_answer", Job.started_at >= since)
+    return {"total": sum(counts.values()), "counts": counts, "missed": count(db, missed)}
+
+
 @account.get("/dashboard")
 def dashboard(db: DB, user: AccountUser):
     person = people(user.account_id)
@@ -499,6 +509,7 @@ def dashboard(db: DB, user: AccountUser):
     return {
         "balance": credits(balance(db, user.account_id)),
         "counts": status_counts(db, user.account_id),
+        "today": calls_today(db, user.account_id),
         "recent": [lead_json(lead) for lead in db.scalars(leads.limit(60))],
         "waiting": [
             lead_json(lead)
