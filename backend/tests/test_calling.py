@@ -335,3 +335,6 @@ def test_learning_agent_from_contact_to_lead(db, account, admin, agent, add, cre
     assert (lead["kind"]["key"], lead["concern"], lead["status"], lead["plan"]) == ("learning", "memory", "hot", None)
     assert "asked for details (+35)" in lead["rationale"] and "70" in lead["rationale"]
     assert lead["next_step"]["title"] == "Share the details they asked for"
+    body |= {"call_id": "in-9", "intent": "booking_requested"}  # a day for the free demo, so no payment link
+    lead = account.get(f"/api/leads/{agent.post('/api/agent/calls', json=body).json()['lead_id']}").json()
+    assert lead["next_step"] == {"title": "Confirm the meeting", "how": "Message or call them with the day and time."}

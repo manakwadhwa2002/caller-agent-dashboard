@@ -90,6 +90,7 @@ AGENTS = {
             Field("grade", "Class", "For example 7.", 10, 20),
         ),
         concerns=("memory", "stress", "revision", "digital", "skills", "other"),
+        meets=True,
     ),
 }
 
