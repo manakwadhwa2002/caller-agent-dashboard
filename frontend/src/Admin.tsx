@@ -507,7 +507,7 @@ export function LinksPage() {
 }
 
 type Change = { id: number; at: string; action: string; account: string; kind: string; credits: number; after: number; note: string; by: string; source: string; entry: number; mail: Mail };
-/** What is left at Plivo. Sarvam has no way to ask, so there is a link. */
+/** What is left at Plivo. */
 function FundsLine() {
   const { services, checking, check } = useContext(FundsContext);
   const { error, run } = useAction();
@@ -518,8 +518,7 @@ function FundsLine() {
   return (
     <div className="funds">
       <p>{services.map((s) => <span key={s.key}><b>{s.name}</b> <span className={["ok", "off"].includes(s.state) ? "" : "low"}>{say(s)}</span></span>)}
-        {checking ? <span className="dim">Checking…</span> : services[0] && <span className="dim">Checked {when(services[0].at)}</span>}
-        <span><b>Sarvam</b> <a href="https://indus.sarvam.ai/billing" target="_blank" rel="noopener noreferrer">see its credits on its website</a></span></p>
+        {checking ? <span className="dim">Checking…</span> : services[0] && <span className="dim">Checked {when(services[0].at)}</span>}</p>
       <button disabled={checking} onClick={() => run(check)}>Check now</button>
       <Notice bad>{error}</Notice>
     </div>

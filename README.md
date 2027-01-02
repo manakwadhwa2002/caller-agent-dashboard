@@ -4,7 +4,7 @@ Customers add contacts, start calls and see their leads. Admins create accounts 
 
 - `frontend/`: the website (React). Pushing to `main` tests everything and publishes it to GitHub Pages.
 - `backend/`: the API (FastAPI) and the call queue. Needs Postgres.
-- The voice agent is a separate project. Plivo carries the call and Sarvam does the talking.
+- The voice agent is a separate project. Plivo carries the call and the agent does the talking.
 
 ## Run it on your computer
 
@@ -38,7 +38,7 @@ The tests use a pretend Plivo, so they never call anyone.
 ## Credits
 
 1 credit is 1 rupee. Calls take `RUPEES_PER_MINUTE` (2) on the phone and `BROWSER_RUPEES_PER_MINUTE` (1.5) in the
-browser, for every started minute, and each is listed in the wallet history. All accounts share one Sarvam
+browser, for every started minute, and each is listed in the wallet history. All accounts share one voice service
 and one Plivo account; these deductions are what separates them. An admin adds credits under **Recharge**. The table `app.wallet_audit` records every change to a wallet, with the
 balance after it. Postgres writes it with a trigger, so changes made by hand are there too, and it can't be edited.
 Below 10 credits an account can make one call at a
@@ -53,8 +53,8 @@ until a number is linked. **Explore** counts the accounts of each type.
 ## Money at Plivo
 
 Accounts' credits are only our own count. Real calls also need money at Plivo, so `app/funds.py` reads its balance when
-an admin opens the dashboard and after every recharge, and warns on every admin page when it is low or empty. Sarvam has
-no API for its balance, so that one isn't checked yet.
+an admin opens the dashboard and after every recharge, and warns on every admin page when it is low or empty. The voice
+service has no API for its balance, so that one isn't checked yet.
 
 ## Lists and emails
 

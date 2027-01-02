@@ -129,7 +129,7 @@ export function Talk({ admin = false }: { admin?: boolean }) {
             <button className="primary" onClick={() => call.current?.hangUp()}>End call</button>
           </> : <button className="primary" disabled={state === "starting" || !agent || !data || !!data.blocked} onClick={start}>{state === "ended" ? "Talk again" : "Start talking"}</button>}
         </div>
-        {data && <p className="dim">{admin ? `No account is charged and no lead is saved. It uses your Sarvam credits, and stops after ${data.minutes} minutes.` : data.blocked || `Each minute uses ${plural(data.rate!, "credit")}. You have ${num(data.balance!)}.`}</p>}
+        {data && <p className="dim">{admin ? `No account is charged and no lead is saved. It uses your own AI credits, and stops after ${data.minutes} minutes.` : data.blocked || `Each minute uses ${plural(data.rate!, "credit")}. You have ${num(data.balance!)}.`}</p>}
         {!data && <Notice bad>{error}</Notice>}
       </section>
     </>

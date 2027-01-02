@@ -1,6 +1,6 @@
 """Whether the services behind the calls still have money.
 
-Only Plivo for now: Sarvam has no API that tells its balance."""
+Only Plivo for now: the voice service has no API that tells its balance."""
 
 import logging
 import os

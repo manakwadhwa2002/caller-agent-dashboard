@@ -62,7 +62,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 PAGE, SHORT_PAGE, ACCOUNTS_PAGE = 50, 10, 20
 MAIL_WAIT = timedelta(minutes=2)  # an email still "sending" after this has failed
 MAX_TALK_SECONDS = 300
-ADMIN_TALK_SECONDS = 300  # a test uses our own Sarvam credits
+ADMIN_TALK_SECONDS = 300  # a test is paid by us
 NOT_CALLABLE = ("do_not_contact", "wrong_number")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 

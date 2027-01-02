@@ -1,4 +1,4 @@
-"""Outgoing calls: dashboard queue -> Plivo -> the voice agent (which uses Sarvam).
+"""Outgoing calls: dashboard queue -> Plivo -> the voice agent.
 
 Plivo rings the parent and, when they answer, asks AGENT_URL what to do. That is the voice
 agent. This file only decides who is called and when, and reads the result from Plivo.
